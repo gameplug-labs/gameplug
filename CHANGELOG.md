@@ -1,4 +1,4 @@
-# Changelog
+0# Changelog
 
 All notable changes to this project will be documented in this file.
 
@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.1.0] - 2026-11-29
+
+### Changed
+- d3d12 overlay fixes
+- default d3d12 hook table index
+- 32 bit d3d12
 
 ## [1.0.8] - 2026-07-21
 

@@ -49,6 +49,16 @@ uint32_t g_CommandQueueOffset = 0;
 void* g_LastHookedSwapChain = nullptr;
 
 void InstallDXGIHooks() {
+    static INIT_ONCE s_dxgiInitOnce = INIT_ONCE_STATIC_INIT;
+    BOOL pending = FALSE;
+    if (!InitOnceBeginInitialize(&s_dxgiInitOnce, 0, &pending, nullptr) || !pending) {
+        return;
+    }
+    struct InitOnceCompleteGuard {
+        PINIT_ONCE once;
+        ~InitOnceCompleteGuard() { InitOnceComplete(once, 0, nullptr); }
+    } completeGuard{&s_dxgiInitOnce};
+
     Logger::info("InstallDXGIHooks: Start (Signal-Sync Logic Active)");
 
     WNDCLASSEX wc = {
@@ -183,3 +193,7 @@ cleanup:
 }
 
 } // namespace GamePlug
+
+extern "C" void InstallDXGIHooks() {
+    GamePlug::InstallDXGIHooks();
+}

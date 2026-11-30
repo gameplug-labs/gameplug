@@ -28,6 +28,8 @@ OverlayRenderer& OverlayRenderer::Get() {
 }
 
 void OverlayRenderer::Init(IDirect3DDevice9* device) {
+    if (Config::Get().GetBool("VKUpscaler", true))
+        return;
     if (m_initialized)
         return;
     m_pDevice = device;
@@ -68,6 +70,8 @@ void OverlayRenderer::Init(IDirect3DDevice9* device) {
 void OverlayRenderer::Shutdown() {
     if (!m_initialized)
         return;
+    if (Config::Get().GetBool("VKUpscaler", true))
+        return;
     Logger::info("OverlayRenderer::Shutdown: Starting teardown...");
 
     ImGui_ImplDX9_Shutdown();
@@ -86,12 +90,16 @@ void OverlayRenderer::Shutdown() {
 void OverlayRenderer::OnReset() {
     if (!m_initialized)
         return;
+    if (Config::Get().GetBool("VKUpscaler", true))
+        return;
     Logger::info("OverlayRenderer::OnReset: Invalidating device objects...");
     ImGui_ImplDX9_InvalidateDeviceObjects();
 }
 
 void OverlayRenderer::OnPostReset() {
     if (!m_initialized)
+        return;
+    if (Config::Get().GetBool("VKUpscaler", true))
         return;
     Logger::info("OverlayRenderer::OnPostReset: Creating device objects...");
     ImGui_ImplDX9_CreateDeviceObjects();

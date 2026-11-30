@@ -176,13 +176,27 @@ void WINAPI PSGPSampleTexture(void* a, UINT b, float (*const c)[4], UINT d, floa
 }
 
 extern "C" void StartFramework();
+#ifdef GAMEPLUG_WITH_D3D12_HOOKS
+extern "C" void InstallDXGIHooks();
+
+static DWORD WINAPI InitDXGIHooksThread(LPVOID /*lpParam*/) {
+    InstallDXGIHooks();
+    return 0;
+}
+#endif
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         OutputDebugStringA("[GamePlug] d3d9/dinput8.dll: DLL_PROCESS_ATTACH");
         DisableThreadLibraryCalls(hinstDLL);
         StartFramework();
-    } else if (fdwReason == DLL_PROCESS_DETACH) {
+#ifdef GAMEPLUG_WITH_D3D12_HOOKS
+        HANDLE hDxgiThread = CreateThread(nullptr, 0, InitDXGIHooksThread, nullptr, 0, nullptr);
+        if (hDxgiThread) {
+            CloseHandle(hDxgiThread);
+        }
+#endif
+    } else if (fdwReason == DLL_PROCESS_DETACH && lpvReserved == nullptr) {
         Logger::info("--- Proxy Unloaded ---");
     }
     return TRUE;

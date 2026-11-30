@@ -134,6 +134,8 @@ STDMETHODIMP ProxyDirect3D9::CreateDevice(UINT A, D3DDEVTYPE DT, HWND hFW, DWORD
     // Load the upscaler plugin early so GetScaledResolution can check its status correctly
     if (!Config::Get().GetBool("VKUpscaler", true)) {
         UpscalerManager::Get().LoadUpscaler();
+    }else{
+        UpscalerManager::Get().UpdateFallbackConfig();
     }
 
     int requestedW = pPP->BackBufferWidth;
@@ -159,8 +161,10 @@ STDMETHODIMP ProxyDirect3D9::CreateDevice(UINT A, D3DDEVTYPE DT, HWND hFW, DWORD
     UpscalerManager::Get().GetScaledResolution(scaledW, scaledH);
 
     D3DPRESENT_PARAMETERS realPP = *pPP;
-    realPP.BackBufferWidth = nativeW;
-    realPP.BackBufferHeight = nativeH;
+    realPP.BackBufferWidth = scaledW;
+    realPP.BackBufferHeight = scaledH;
+    // realPP.BackBufferWidth = nativeW;
+    // realPP.BackBufferHeight = nativeH;
     // Unlock FPS: disable VSync at the D3D9 level
     realPP.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
 

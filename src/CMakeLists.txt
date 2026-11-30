@@ -282,6 +282,62 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_compile_options(framework_skyrim PRIVATE /utf-8 /FS)
     endif()
 
+    # --- Unified D3D9 + D3D12 Framework (for combined dinput8_d3d9) ---
+    add_library(framework_unified STATIC
+        ${SHARED_SOURCES}
+        d3d9/framework.cpp
+        d3d9/d3d9_proxy.cpp
+        d3d9/d3d9_proxy_d3d9.cpp
+        d3d9/d3d9_proxy_device.cpp
+        d3d9/d3d9_proxy_surface.cpp
+        d3d9/d3d9_proxy_swapchain.cpp
+        d3d9/d3d9_proxy_texture.cpp
+        d3d9/texture_replacer.cpp
+        d3d9/dx_overlay.cpp
+        ${PROJECT_SOURCE_DIR}/sub_projects/upscaler-manager/d3d9/dx_upscaler_manager.cpp
+        ${PROJECT_SOURCE_DIR}/external/imgui/backends/imgui_impl_dx9.cpp
+        d3d12/overlay.cpp
+        d3d12/hooks.cpp
+        d3d12/hooks_d3d12.cpp
+        d3d12/hooks_dxgi.cpp
+        ${PROJECT_SOURCE_DIR}/external/imgui/backends/imgui_impl_dx12.cpp
+    )
+
+    set_target_properties(framework_unified PROPERTIES OUTPUT_NAME "framework_unified")
+
+    target_compile_definitions(framework_unified PRIVATE
+        FRAMEWORK_EXPORTS
+        GAMEPLUG_WIN32
+        GamePlug_INTERNAL_LOGGER
+    )
+    target_include_directories(framework_unified PUBLIC
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/d3d9
+        ${PROJECT_SOURCE_DIR}/src/d3d12
+        ${PROJECT_SOURCE_DIR}/src/shared
+        ${PROJECT_SOURCE_DIR}/sub_projects/upscaler-manager/d3d9
+        ${PROJECT_SOURCE_DIR}/external/spdlog/include
+        ${PROJECT_SOURCE_DIR}/external/imgui
+        ${PROJECT_SOURCE_DIR}/external/imgui/backends
+        ${PROJECT_SOURCE_DIR}/external/minhook/include
+    )
+    target_compile_definitions(framework_unified PUBLIC
+        "IMGUI_USER_CONFIG=\"GAMEPLUG_imgui_config.h\""
+    )
+    target_link_libraries(framework_unified PUBLIC
+        minhook
+        d3d9
+        d3d12
+        dxgi
+        d3dcompiler
+        dxguid
+        delayimp.lib
+    )
+
+    if(MSVC)
+        target_compile_options(framework_unified PRIVATE /utf-8 /FS)
+    endif()
+
     add_subdirectory(d3d9)
 endif()
 

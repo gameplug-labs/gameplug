@@ -14,6 +14,7 @@ target_include_directories(dinput8_d3d9 PRIVATE
 )
 
 target_compile_definitions(dinput8_d3d9 PRIVATE 
+    GAMEPLUG_WITH_D3D12_HOOKS
 )
 
 if(MSVC)
@@ -23,11 +24,14 @@ endif()
 # Standard Windows libraries + Framework
 target_link_libraries(dinput8_d3d9 PRIVATE
     shlwapi
-    framework_d3d9
+    framework_unified
     minhook
     d3d9
+    d3d12
+    dxgi
     d3dcompiler
     dxguid
+    delayimp.lib
 )
 
 if(MSVC)
@@ -35,6 +39,7 @@ if(MSVC)
         PREFIX ""
         SUFFIX ".dll"
         OUTPUT_NAME "dinput8"
+        LINK_FLAGS "/DELAYLOAD:d3d12.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:d3dcompiler_47.dll"
     )
 else()
     set_target_properties(dinput8_d3d9 PROPERTIES

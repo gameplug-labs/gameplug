@@ -187,6 +187,8 @@ void CleanupDX12(bool isResize) {
             SyncAllDX12Queues();
         }
 
+        DX12UpscalerManager::Get().CleanupPlugin();
+
         if (g_lastEngineRenderTarget) {
             std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
             g_lastEngineRenderTarget->Release();
@@ -427,6 +429,9 @@ bool InitImGuiDX12(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* pQueue) {
 
     // Load Plugins
     PluginManager::Get().LoadPlugins();
+    DX12UpscalerManager::Get().InitDX12(g_pd3d12Device, pQueue);
+    DX12UpscalerManager::Get().SetCurrentSwapChain(pSwapChain);
+    DX12UpscalerManager::Get().UpdateDimensions(sd.BufferDesc.Width, sd.BufferDesc.Height);
 
     Logger::info("DX12 Init: Success");
     return true;
@@ -460,6 +465,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
     }
 
     std::lock_guard<std::recursive_mutex> lock(g_DXMtx);
+    DX12UpscalerManager::Get().NewFrame();
     if (g_pendingResize) {
         Logger::info("DX12: Handling deferred resize safely");
         g_ImGuiInitialized = false;
@@ -721,9 +727,8 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                     ImGui::NewFrame();
 
                     if (g_Visible) {
-                        ImGuiOverlayShared::DrawUI(width, height);
-                        ImGuiOverlayShared::DrawUI(width, height,[desc]() { 
-                            DX12UpscalerManager::Get().RenderUI(g_realFPS, desc.Width, desc.Height); 
+                        ImGuiOverlayShared::DrawUI(width, height, [width, height]() {
+                            DX12UpscalerManager::Get().RenderUI(g_realFPS, width, height);
                         });
                     }
                     ImGui::Render();

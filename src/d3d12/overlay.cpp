@@ -70,6 +70,51 @@ static std::recursive_mutex g_TargetMtx;
 
 static bool g_CleaningUp = false;
 
+static ID3D12Resource* g_upscaleSourceCopy = nullptr;
+static uint32_t g_upscaleSourceCopyW = 0;
+static uint32_t g_upscaleSourceCopyH = 0;
+static DXGI_FORMAT g_upscaleSourceCopyFmt = DXGI_FORMAT_UNKNOWN;
+
+static void TransitionResource(
+    ID3D12GraphicsCommandList* cmdList, ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    if (!cmdList || !res || before == after)
+        return;
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = res;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    cmdList->ResourceBarrier(1, &barrier);
+}
+
+static ID3D12Resource* EnsureUpscaleSourceCopy(ID3D12Device* device, const D3D12_RESOURCE_DESC& bbDesc) {
+    if (!device)
+        return nullptr;
+    const uint32_t w = (uint32_t)bbDesc.Width;
+    const uint32_t h = (uint32_t)bbDesc.Height;
+    if (g_upscaleSourceCopy &&
+        (g_upscaleSourceCopyW != w || g_upscaleSourceCopyH != h || g_upscaleSourceCopyFmt != bbDesc.Format)) {
+        g_upscaleSourceCopy->Release();
+        g_upscaleSourceCopy = nullptr;
+    }
+    if (!g_upscaleSourceCopy) {
+        D3D12_HEAP_PROPERTIES heapProps = {};
+        heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC copyDesc = bbDesc;
+        copyDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+
+        if (SUCCEEDED(device->CreateCommittedResource(
+                &heapProps, D3D12_HEAP_FLAG_NONE, &copyDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                IID_PPV_ARGS(&g_upscaleSourceCopy)))) {
+            g_upscaleSourceCopyW = w;
+            g_upscaleSourceCopyH = h;
+            g_upscaleSourceCopyFmt = bbDesc.Format;
+        }
+    }
+    return g_upscaleSourceCopy;
+}
+
 static void LogDeviceRemovedReason(ID3D12Device* device, HRESULT hr) {
     if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET)
         return;
@@ -109,6 +154,7 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
             g_lastEngineRenderTarget->Release();
         g_lastEngineRenderTarget = nullptr;
         g_bestArea = 0;
+        DX12UpscalerManager::Get().SetHasValidRT(false);
         return;
     }
 
@@ -116,8 +162,10 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
     if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
         return;
 
-    uint32_t rw = 0;
-    uint32_t rh = 0;
+    uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
+    uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+    if (rw == 0 || rh == 0)
+        return;
 
     bool matchesRenderSize = abs((int)desc.Width - (int)rw) < 16 && abs((int)desc.Height - (int)rh) < 16;
 
@@ -141,6 +189,7 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
     }
 
     g_lastRTFrame = g_frameCounter;
+    DX12UpscalerManager::Get().SetHasValidRT(true);
 }
 
 extern void HookCommandQueue(ID3D12CommandQueue* pQueue);
@@ -209,6 +258,13 @@ void CleanupDX12(bool isResize) {
         }
 
         // Safe Resource Draining
+        if (g_upscaleSourceCopy) {
+            g_upscaleSourceCopy->Release();
+            g_upscaleSourceCopy = nullptr;
+            g_upscaleSourceCopyW = 0;
+            g_upscaleSourceCopyH = 0;
+            g_upscaleSourceCopyFmt = DXGI_FORMAT_UNKNOWN;
+        }
         for (int i = 0; i < 8; i++) {
             if (g_backBuffers[i]) {
                 g_backBuffers[i]->Release();
@@ -735,7 +791,39 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                     g_needsNewImGuiFrame = false;
                 }
 
-                // FSR pass now occurs in ExecuteCommandLists hook
+                ID3D12Resource* capturedRT = nullptr;
+                if (DX12UpscalerManager::Get().IsUpscalingEnabled() && !DX12UpscalerManager::Get().WasUpscaledThisFrame()) {
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
+                        if (g_lastEngineRenderTarget && g_lastEngineRenderTarget != pBackBuffer) {
+                            capturedRT = g_lastEngineRenderTarget;
+                            capturedRT->AddRef();
+                        }
+                    }
+                    if (capturedRT) {
+                        D3D12_RESOURCE_STATES srcStateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                        if (g_ResourceStates.count(capturedRT)) {
+                            srcStateBefore = g_ResourceStates[capturedRT];
+                        }
+                        TransitionResource(g_pd3dCommandList, capturedRT, srcStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_COPY_DEST);
+                        currentBBState = D3D12_RESOURCE_STATE_COPY_DEST;
+
+                        DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, capturedRT, pBackBuffer, width, height);
+
+                        TransitionResource(g_pd3dCommandList, capturedRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcStateBefore);
+                    } else if (ID3D12Resource* copySrc = EnsureUpscaleSourceCopy(g_pd3d12Device, desc)) {
+                        TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        g_pd3dCommandList->CopyResource(copySrc, pBackBuffer);
+                        TransitionResource(g_pd3dCommandList, copySrc, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        TransitionResource(g_pd3dCommandList, pBackBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                        currentBBState = D3D12_RESOURCE_STATE_COPY_DEST;
+
+                        DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, copySrc, pBackBuffer, width, height);
+
+                        TransitionResource(g_pd3dCommandList, copySrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                    }
+                }
 
                 // Overlay Draw - Ensure heaps and targets are set immediately before draw
                 g_pd3dCommandList->SetDescriptorHeaps(1, &g_pd3dSrvDescHeap);
@@ -806,6 +894,11 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                 // Sync to avoid race conditions with next frame
                 SyncDX12Capture(pQueue);
+
+                if (capturedRT) {
+                    capturedRT->Release();
+                    capturedRT = nullptr;
+                }
 
                 // Finalize Frame Capture: No Release needed for cached backbuffer
                 if (g_lastEngineRenderTarget == pBackBuffer) {

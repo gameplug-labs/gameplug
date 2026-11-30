@@ -300,6 +300,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         d3d12/hooks.cpp
         d3d12/hooks_d3d12.cpp
         d3d12/hooks_dxgi.cpp
+        ${PROJECT_SOURCE_DIR}/sub_projects/upscaler-manager/d3d12/upscaler_manager.cpp
         ${PROJECT_SOURCE_DIR}/external/imgui/backends/imgui_impl_dx12.cpp
     )
 
@@ -316,6 +317,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         ${PROJECT_SOURCE_DIR}/src/d3d12
         ${PROJECT_SOURCE_DIR}/src/shared
         ${PROJECT_SOURCE_DIR}/sub_projects/upscaler-manager/d3d9
+        ${PROJECT_SOURCE_DIR}/sub_projects/upscaler-manager/d3d12
         ${PROJECT_SOURCE_DIR}/external/spdlog/include
         ${PROJECT_SOURCE_DIR}/external/imgui
         ${PROJECT_SOURCE_DIR}/external/imgui/backends

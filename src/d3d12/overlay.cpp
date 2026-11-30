@@ -4,6 +4,7 @@
 #include "imgui_impl_win32.h"
 #include "imgui_overlay_shared.h"
 #include "plugin_manager.h"
+#include "upscaler_manager.h"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <mutex>
@@ -721,6 +722,9 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                     if (g_Visible) {
                         ImGuiOverlayShared::DrawUI(width, height);
+                        ImGuiOverlayShared::DrawUI(width, height,[desc]() { 
+                            DX12UpscalerManager::Get().RenderUI(g_realFPS, desc.Width, desc.Height); 
+                        });
                     }
                     ImGui::Render();
                     g_needsNewImGuiFrame = false;

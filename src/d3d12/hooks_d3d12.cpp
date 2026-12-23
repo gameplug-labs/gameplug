@@ -195,19 +195,40 @@ void STDMETHODCALLTYPE HookedResourceBarrier(ID3D12GraphicsCommandList* pList, U
 
             uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
             uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+            uint32_t dw = DX12UpscalerManager::Get().GetDisplayWidth();
+            uint32_t dh = DX12UpscalerManager::Get().GetDisplayHeight();
+
+            if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+                static std::set<ID3D12Resource*> s_loggedDepths;
+                if (s_loggedDepths.size() < 40 && !s_loggedDepths.count(pRes)) {
+                    s_loggedDepths.insert(pRes);
+                    bool denySrv = (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0;
+                    Logger::info("DX12: DepthBarrier seen Res=" + std::to_string((uintptr_t)pRes) +
+                                 " Size=" + std::to_string(d.Width) + "x" + std::to_string(d.Height) +
+                                 " Fmt=" + std::to_string(d.Format) +
+                                 " Flags=" + std::to_string((uint32_t)d.Flags) +
+                                 " DenySRV=" + std::to_string(denySrv ? 1 : 0) +
+                                 " Samples=" + std::to_string(d.SampleDesc.Count) +
+                                 " Sub=" + std::to_string(t.Subresource) +
+                                 " StateAfter=" + std::to_string(t.StateAfter) +
+                                 " RenderSize=" + std::to_string(rw) + "x" + std::to_string(rh));
+                }
+            }
+
+            bool isDepthSize = (rw > 0 && rh > 0 && d.Width == rw && d.Height == rh) ||
+                               (dw > 0 && dh > 0 && d.Width == dw && d.Height == dh);
 
             if ((d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) &&
                 !(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
                 d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
                 d.SampleDesc.Count == 1 &&
-                rw > 0 && rh > 0 &&
-                d.Width == rw && d.Height == rh &&
+                isDepthSize &&
                 (t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES || t.Subresource == 0) &&
                 (t.StateAfter & (D3D12_RESOURCE_STATE_DEPTH_WRITE |
                                  D3D12_RESOURCE_STATE_DEPTH_READ |
                                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))) {
-                SetLastEngineDepthBuffer(pRes);
+                SetLastEngineDepthBuffer(pRes, t.Subresource);
                 continue;
             }
             
@@ -348,6 +369,16 @@ HRESULT STDMETHODCALLTYPE HookedCreateCommittedResource(ID3D12Device* pDevice, c
         pDevice, pHeapProperties, HeapFlags, &desc, InitialResourceState, pOptimizedClearValue, riidResource, (void**)&pRes);
 
     if (SUCCEEDED(hr) && pRes) {
+        if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+            bool denySrv = (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0;
+            Logger::info("DX12: CreatedDepth(Committed) Res=" + std::to_string((uintptr_t)pRes) +
+                         " Size=" + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
+                         " Fmt=" + std::to_string(desc.Format) +
+                         " Flags=" + std::to_string((uint32_t)desc.Flags) +
+                         " DenySRV=" + std::to_string(denySrv ? 1 : 0) +
+                         " Samples=" + std::to_string(desc.SampleDesc.Count) +
+                         " InitState=" + std::to_string(InitialResourceState));
+        }
         if (overridden) {
             std::lock_guard<std::mutex> lock(g_TrackingMtx);
             g_OverriddenResources.insert(pRes);
@@ -387,6 +418,16 @@ HRESULT STDMETHODCALLTYPE HookedCreatePlacedResource(ID3D12Device* pDevice, ID3D
         pDevice, pHeap, HeapOffset, &desc, InitialResourceState, pOptimizedClearValue, riidResource, (void**)&pRes);
 
     if (SUCCEEDED(hr) && pRes) {
+        if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+            bool denySrv = (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0;
+            Logger::info("DX12: CreatedDepth(Placed) Res=" + std::to_string((uintptr_t)pRes) +
+                         " Size=" + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
+                         " Fmt=" + std::to_string(desc.Format) +
+                         " Flags=" + std::to_string((uint32_t)desc.Flags) +
+                         " DenySRV=" + std::to_string(denySrv ? 1 : 0) +
+                         " Samples=" + std::to_string(desc.SampleDesc.Count) +
+                         " InitState=" + std::to_string(InitialResourceState));
+        }
         if (overridden) {
             std::lock_guard<std::mutex> lock(g_TrackingMtx);
             g_OverriddenResources.insert(pRes);

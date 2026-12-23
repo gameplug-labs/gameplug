@@ -61,6 +61,7 @@ ID3D12Resource* g_lastEngineRenderTarget = nullptr;
 uint64_t g_lastRTFrame = 0;
 ID3D12Resource* g_lastEngineDepthBuffer = nullptr;
 uint64_t g_lastDepthFrame = 0;
+UINT g_lastDepthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 static uint64_t g_frameCounter = 0;
 static float g_realFPS = 0.0f;
 static bool g_needsNewImGuiFrame = true;
@@ -78,7 +79,8 @@ static uint32_t g_upscaleSourceCopyH = 0;
 static DXGI_FORMAT g_upscaleSourceCopyFmt = DXGI_FORMAT_UNKNOWN;
 
 static void TransitionResource(
-    ID3D12GraphicsCommandList* cmdList, ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    ID3D12GraphicsCommandList* cmdList, ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after,
+    UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
     if (!cmdList || !res || before == after)
         return;
     D3D12_RESOURCE_BARRIER barrier = {};
@@ -86,7 +88,7 @@ static void TransitionResource(
     barrier.Transition.pResource = res;
     barrier.Transition.StateBefore = before;
     barrier.Transition.StateAfter = after;
-    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.Subresource = subresource;
     cmdList->ResourceBarrier(1, &barrier);
 }
 
@@ -194,7 +196,7 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
     DX12UpscalerManager::Get().SetHasValidRT(true);
 }
 
-void SetLastEngineDepthBuffer(ID3D12Resource* pRes) {
+void SetLastEngineDepthBuffer(ID3D12Resource* pRes, UINT subresource) {
     std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
 
     if (!pRes) {
@@ -202,6 +204,7 @@ void SetLastEngineDepthBuffer(ID3D12Resource* pRes) {
             g_lastEngineDepthBuffer->Release();
         g_lastEngineDepthBuffer = nullptr;
         g_lastDepthFrame = 0;
+        g_lastDepthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         return;
     }
 
@@ -215,15 +218,22 @@ void SetLastEngineDepthBuffer(ID3D12Resource* pRes) {
 
     uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
     uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
-    if (rw == 0 || rh == 0)
-        return;
+    uint32_t dw = DX12UpscalerManager::Get().GetDisplayWidth();
+    uint32_t dh = DX12UpscalerManager::Get().GetDisplayHeight();
 
-    if (desc.Width != rw || desc.Height != rh)
+    bool matchesRender = (rw > 0 && rh > 0 && desc.Width == rw && desc.Height == rh);
+    bool matchesDisplay = (dw > 0 && dh > 0 && desc.Width == dw && desc.Height == dh);
+    if (!matchesRender && !matchesDisplay)
         return;
 
     if (g_lastEngineDepthBuffer != pRes) {
         if (g_lastEngineDepthBuffer != nullptr && g_lastDepthFrame == g_frameCounter) {
-            return;
+            // Allow an exact render-res depth buffer to override a display-res one within the same frame
+            D3D12_RESOURCE_DESC curDesc = g_lastEngineDepthBuffer->GetDesc();
+            bool curMatchesRender = (rw > 0 && rh > 0 && curDesc.Width == rw && curDesc.Height == rh);
+            if (curMatchesRender || !matchesRender) {
+                return;
+            }
         }
 
         if (g_lastEngineDepthBuffer)
@@ -232,9 +242,10 @@ void SetLastEngineDepthBuffer(ID3D12Resource* pRes) {
         g_lastEngineDepthBuffer->AddRef();
 
         Logger::info("DX12: DEPTH SELECTED [FIRST-MATCH] " + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
-                     " Fmt=" + std::to_string(desc.Format));
+                     " Fmt=" + std::to_string(desc.Format) + " Sub=" + std::to_string(subresource));
     }
 
+    g_lastDepthSubresource = subresource;
     g_lastDepthFrame = g_frameCounter;
 }
 
@@ -852,6 +863,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                 ID3D12Resource* capturedRT = nullptr;
                 ID3D12Resource* capturedDepth = nullptr;
+                UINT depthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
                 if (DX12UpscalerManager::Get().IsUpscalingEnabled() && !DX12UpscalerManager::Get().WasUpscaledThisFrame()) {
                     {
                         std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
@@ -862,6 +874,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         if (g_lastEngineDepthBuffer && g_lastEngineDepthBuffer != pBackBuffer && g_lastEngineDepthBuffer != capturedRT) {
                             capturedDepth = g_lastEngineDepthBuffer;
                             capturedDepth->AddRef();
+                            depthSubresource = g_lastDepthSubresource;
                         }
                     }
                     Logger::warn("OnDXPresent:capturedRT before");
@@ -877,7 +890,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         }
                         TransitionResource(g_pd3dCommandList, capturedRT, srcStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                         if (capturedDepth) {
-                            TransitionResource(g_pd3dCommandList, capturedDepth, depthStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                            TransitionResource(g_pd3dCommandList, capturedDepth, depthStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthSubresource);
                         }
                         TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_COPY_DEST);
                         currentBBState = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -885,7 +898,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, capturedRT, pBackBuffer, width, height, capturedDepth);
 
                         if (capturedDepth) {
-                            TransitionResource(g_pd3dCommandList, capturedDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthStateBefore);
+                            TransitionResource(g_pd3dCommandList, capturedDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthStateBefore, depthSubresource);
                         }
                         TransitionResource(g_pd3dCommandList, capturedRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcStateBefore);
                     } else if (ID3D12Resource* copySrc = EnsureUpscaleSourceCopy(g_pd3d12Device, desc)) {

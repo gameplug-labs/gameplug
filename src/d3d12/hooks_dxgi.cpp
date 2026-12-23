@@ -1,4 +1,5 @@
 #include "hooks_common.h"
+#include "upscaler_manager.h"
 
 namespace GamePlug {
 
@@ -65,6 +66,9 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInt
     // Logger::info("HookedPresent Entry [SC=" + std::to_string((uintptr_t)pSwapChain) +
     //              " VT=" + std::to_string((uintptr_t)(*(void***)pSwapChain)) + "]");
     OnDXPresent(pSwapChain);
+    if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, Flags)) {
+        return S_OK; // Plugin handled presentation (e.g. Frame Generation)
+    }
     return g_OriginalPresent(pSwapChain, SyncInterval, Flags);
 }
 
@@ -80,6 +84,9 @@ HRESULT STDMETHODCALLTYPE HookedPresent1(
     }
     g_frameCount++;
     OnDXPresent(pSwapChain);
+    if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, PresentFlags)) {
+        return S_OK; // Plugin handled presentation (e.g. Frame Generation)
+    }
     return g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
 }
 

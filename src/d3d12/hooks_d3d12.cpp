@@ -1,4 +1,5 @@
 #include "hooks_common.h"
+#include "upscaler_manager.h"
 
 namespace GamePlug {
 
@@ -190,16 +191,22 @@ void STDMETHODCALLTYPE HookedResourceBarrier(ID3D12GraphicsCommandList* pList, U
 
             D3D12_RESOURCE_DESC d = pRes->GetDesc();
 
-            uint32_t rw = d.Width;
-            uint32_t rh = d.Height;
-
+            uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
+            uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+            
             // Safety: If upscaler haven't determined resolution yet, skip discovery to avoid picking noise
-
+            
             // TIGHTENED LOGIC: Source buffer MUST be very close to our internal render resolution
             // We allow a small margin (5%) for engine padding/alignment
-            bool isValidSize = (d.Width >= rw * 0.95f && d.Width <= rw * 1.05f) && (d.Height >= rh * 0.95f && d.Height <= rh * 1.05f);
-
+            bool isValidSize = (d.Width == rw && d.Height == rh);
+            // bool isValidSize = (d.Width >= rw * 0.95f && d.Width <= rw * 1.05f) && (d.Height >= rh * 0.95f && d.Height <= rh * 1.05f);
+            
             bool isRT = (t.StateAfter & D3D12_RESOURCE_STATE_RENDER_TARGET);
+            
+            // Logger::warn("FS: ResourceBarrier: Res=" + std::to_string((uintptr_t)pRes) + " Size=" + std::to_string(d.Width) + "x" +
+            //              std::to_string(d.Height) + " Fmt=" + std::to_string(d.Format) + " StateBefore=" +
+            //              std::to_string(t.StateBefore) + " StateAfter=" + std::to_string(t.StateAfter) +
+            //              " RenderSize=" + std::to_string(rw) + "x" + std::to_string(rh));
 
             // Optimization: If we HAVE specifically overridden this resource, it's a near-certain match
             bool isOurResource = false;
@@ -216,7 +223,8 @@ void STDMETHODCALLTYPE HookedResourceBarrier(ID3D12GraphicsCommandList* pList, U
             }
 
             // Accept ONLY real scene buffers (HDR or high-quality SDR)
-            bool isSupportedFormat = (d.Format == DXGI_FORMAT_R11G11B10_FLOAT) || (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+            // DXGI_FORMAT_B8G8R8A8_TYPELESS coming from d3d9
+            bool isSupportedFormat = (d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS) || (d.Format == DXGI_FORMAT_R11G11B10_FLOAT) || (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ||
                                      (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
 
             if (!isSupportedFormat)

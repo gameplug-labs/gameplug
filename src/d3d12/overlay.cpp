@@ -800,7 +800,9 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                             capturedRT->AddRef();
                         }
                     }
+                    Logger::warn("OnDXPresent:capturedRT before");
                     if (capturedRT) {
+                        Logger::warn("OnDXPresent:capturedRT in");
                         D3D12_RESOURCE_STATES srcStateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
                         if (g_ResourceStates.count(capturedRT)) {
                             srcStateBefore = g_ResourceStates[capturedRT];
@@ -813,6 +815,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                         TransitionResource(g_pd3dCommandList, capturedRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcStateBefore);
                     } else if (ID3D12Resource* copySrc = EnsureUpscaleSourceCopy(g_pd3d12Device, desc)) {
+                        Logger::warn("OnDXPresent:capturedRT skip");
                         TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         g_pd3dCommandList->CopyResource(copySrc, pBackBuffer);
                         TransitionResource(g_pd3dCommandList, copySrc, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

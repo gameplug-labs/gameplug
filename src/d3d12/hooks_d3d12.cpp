@@ -186,13 +186,30 @@ void STDMETHODCALLTYPE HookedResourceBarrier(ID3D12GraphicsCommandList* pList, U
             auto& t = pBarriers[i].Transition;
             ID3D12Resource* pRes = t.pResource;
 
-            // ALWAYS track resource states for all transitions
-            g_ResourceStates[pRes] = t.StateAfter;
+            // ALWAYS track resource states for all transitions (skip plane-1-only stencil transitions on depth buffers)
+            if (t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES || t.Subresource == 0) {
+                g_ResourceStates[pRes] = t.StateAfter;
+            }
 
             D3D12_RESOURCE_DESC d = pRes->GetDesc();
 
             uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
             uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+
+            if ((d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) &&
+                !(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
+                d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                d.SampleDesc.Count == 1 &&
+                rw > 0 && rh > 0 &&
+                d.Width == rw && d.Height == rh &&
+                (t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES || t.Subresource == 0) &&
+                (t.StateAfter & (D3D12_RESOURCE_STATE_DEPTH_WRITE |
+                                 D3D12_RESOURCE_STATE_DEPTH_READ |
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))) {
+                SetLastEngineDepthBuffer(pRes);
+                continue;
+            }
             
             // Safety: If upscaler haven't determined resolution yet, skip discovery to avoid picking noise
             

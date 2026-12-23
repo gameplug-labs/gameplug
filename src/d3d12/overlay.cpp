@@ -59,6 +59,8 @@ static UINT64 g_FenceValue = 0;
 static UINT64 g_FenceValueSync = 0;
 ID3D12Resource* g_lastEngineRenderTarget = nullptr;
 uint64_t g_lastRTFrame = 0;
+ID3D12Resource* g_lastEngineDepthBuffer = nullptr;
+uint64_t g_lastDepthFrame = 0;
 static uint64_t g_frameCounter = 0;
 static float g_realFPS = 0.0f;
 static bool g_needsNewImGuiFrame = true;
@@ -192,6 +194,50 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
     DX12UpscalerManager::Get().SetHasValidRT(true);
 }
 
+void SetLastEngineDepthBuffer(ID3D12Resource* pRes) {
+    std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
+
+    if (!pRes) {
+        if (g_lastEngineDepthBuffer)
+            g_lastEngineDepthBuffer->Release();
+        g_lastEngineDepthBuffer = nullptr;
+        g_lastDepthFrame = 0;
+        return;
+    }
+
+    D3D12_RESOURCE_DESC desc = pRes->GetDesc();
+    if (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ||
+        (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
+        desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+        desc.SampleDesc.Count != 1) {
+        return;
+    }
+
+    uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
+    uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+    if (rw == 0 || rh == 0)
+        return;
+
+    if (desc.Width != rw || desc.Height != rh)
+        return;
+
+    if (g_lastEngineDepthBuffer != pRes) {
+        if (g_lastEngineDepthBuffer != nullptr && g_lastDepthFrame == g_frameCounter) {
+            return;
+        }
+
+        if (g_lastEngineDepthBuffer)
+            g_lastEngineDepthBuffer->Release();
+        g_lastEngineDepthBuffer = pRes;
+        g_lastEngineDepthBuffer->AddRef();
+
+        Logger::info("DX12: DEPTH SELECTED [FIRST-MATCH] " + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
+                     " Fmt=" + std::to_string(desc.Format));
+    }
+
+    g_lastDepthFrame = g_frameCounter;
+}
+
 extern void HookCommandQueue(ID3D12CommandQueue* pQueue);
 
 void SetDX12CommandQueue(ID3D12CommandQueue* pQueue) {
@@ -244,6 +290,13 @@ void CleanupDX12(bool isResize) {
             g_lastEngineRenderTarget = nullptr;
             g_lastRTFrame = 0;
             Logger::info(" - Released Captured RT");
+        }
+        if (g_lastEngineDepthBuffer) {
+            std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
+            g_lastEngineDepthBuffer->Release();
+            g_lastEngineDepthBuffer = nullptr;
+            g_lastDepthFrame = 0;
+            Logger::info(" - Released Captured Depth");
         }
 
         if (g_ImGuiInitialized) {
@@ -561,6 +614,12 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
             g_lastEngineRenderTarget = nullptr;
         }
     }
+    if (g_lastDepthFrame + 1 < g_frameCounter) {
+        if (g_lastEngineDepthBuffer) {
+            g_lastEngineDepthBuffer->Release();
+            g_lastEngineDepthBuffer = nullptr;
+        }
+    }
 
     void** vtable = *(void***)pSwapChain;
     if (g_totalPresentCalls < 200) {
@@ -792,12 +851,17 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 }
 
                 ID3D12Resource* capturedRT = nullptr;
+                ID3D12Resource* capturedDepth = nullptr;
                 if (DX12UpscalerManager::Get().IsUpscalingEnabled() && !DX12UpscalerManager::Get().WasUpscaledThisFrame()) {
                     {
                         std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
                         if (g_lastEngineRenderTarget && g_lastEngineRenderTarget != pBackBuffer) {
                             capturedRT = g_lastEngineRenderTarget;
                             capturedRT->AddRef();
+                        }
+                        if (g_lastEngineDepthBuffer && g_lastEngineDepthBuffer != pBackBuffer && g_lastEngineDepthBuffer != capturedRT) {
+                            capturedDepth = g_lastEngineDepthBuffer;
+                            capturedDepth->AddRef();
                         }
                     }
                     Logger::warn("OnDXPresent:capturedRT before");
@@ -807,12 +871,22 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         if (g_ResourceStates.count(capturedRT)) {
                             srcStateBefore = g_ResourceStates[capturedRT];
                         }
+                        D3D12_RESOURCE_STATES depthStateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                        if (capturedDepth && g_ResourceStates.count(capturedDepth)) {
+                            depthStateBefore = g_ResourceStates[capturedDepth];
+                        }
                         TransitionResource(g_pd3dCommandList, capturedRT, srcStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        if (capturedDepth) {
+                            TransitionResource(g_pd3dCommandList, capturedDepth, depthStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        }
                         TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_COPY_DEST);
                         currentBBState = D3D12_RESOURCE_STATE_COPY_DEST;
 
-                        DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, capturedRT, pBackBuffer, width, height);
+                        DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, capturedRT, pBackBuffer, width, height, capturedDepth);
 
+                        if (capturedDepth) {
+                            TransitionResource(g_pd3dCommandList, capturedDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthStateBefore);
+                        }
                         TransitionResource(g_pd3dCommandList, capturedRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcStateBefore);
                     } else if (ID3D12Resource* copySrc = EnsureUpscaleSourceCopy(g_pd3d12Device, desc)) {
                         Logger::warn("OnDXPresent:capturedRT skip");
@@ -901,6 +975,10 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 if (capturedRT) {
                     capturedRT->Release();
                     capturedRT = nullptr;
+                }
+                if (capturedDepth) {
+                    capturedDepth->Release();
+                    capturedDepth = nullptr;
                 }
 
                 // Finalize Frame Capture: No Release needed for cached backbuffer

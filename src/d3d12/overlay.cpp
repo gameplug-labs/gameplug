@@ -872,10 +872,12 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 ID3D12Resource* capturedRT = nullptr;
                 ID3D12Resource* capturedDepth = nullptr;
                 UINT depthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                if (DX12UpscalerManager::Get().IsUpscalingEnabled() && !DX12UpscalerManager::Get().WasUpscaledThisFrame()) {
+                const bool upscalingEnabled = DX12UpscalerManager::Get().IsUpscalingEnabled();
+                const bool fgEnabled = DX12UpscalerManager::Get().IsFrameGenerationEnabled();
+                if ((upscalingEnabled || fgEnabled) && !DX12UpscalerManager::Get().WasUpscaledThisFrame()) {
                     {
                         std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
-                        if (g_lastEngineRenderTarget && g_lastEngineRenderTarget != pBackBuffer) {
+                        if (upscalingEnabled && g_lastEngineRenderTarget && g_lastEngineRenderTarget != pBackBuffer) {
                             capturedRT = g_lastEngineRenderTarget;
                             capturedRT->AddRef();
                         }
@@ -911,14 +913,24 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         TransitionResource(g_pd3dCommandList, capturedRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcStateBefore);
                     } else if (ID3D12Resource* copySrc = EnsureUpscaleSourceCopy(g_pd3d12Device, desc)) {
                         Logger::warn("OnDXPresent:capturedRT skip");
+                        D3D12_RESOURCE_STATES depthStateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                        if (capturedDepth && g_ResourceStates.count(capturedDepth)) {
+                            depthStateBefore = g_ResourceStates[capturedDepth];
+                        }
+                        if (capturedDepth) {
+                            TransitionResource(g_pd3dCommandList, capturedDepth, depthStateBefore, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthSubresource);
+                        }
                         TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         g_pd3dCommandList->CopyResource(copySrc, pBackBuffer);
                         TransitionResource(g_pd3dCommandList, copySrc, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                         TransitionResource(g_pd3dCommandList, pBackBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
                         currentBBState = D3D12_RESOURCE_STATE_COPY_DEST;
 
-                        DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, copySrc, pBackBuffer, width, height);
+                        DX12UpscalerManager::Get().RenderFrame(g_pd3dCommandList, copySrc, pBackBuffer, width, height, capturedDepth);
 
+                        if (capturedDepth) {
+                            TransitionResource(g_pd3dCommandList, capturedDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, depthStateBefore, depthSubresource);
+                        }
                         TransitionResource(g_pd3dCommandList, copySrc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
                     }
                 }

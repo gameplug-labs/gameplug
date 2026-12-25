@@ -59,6 +59,21 @@ HRESULT STDMETHODCALLTYPE HookedQueryInterface(IUnknown* pUnk, REFIID riid, void
 
 extern "C" GamePlugSharedFrameData* GamePlug_GetSharedFrameData();
 
+static void SetDxexExternalPresent(bool active) {
+    using PFN_SetExternalPresent = void(__cdecl*)(bool);
+    static bool s_resolved = false;
+    static PFN_SetExternalPresent s_fn = nullptr;
+    if (!s_resolved) {
+        s_resolved = true;
+        if (HMODULE h = GetModuleHandleA("d3d9.dll")) {
+            s_fn = (PFN_SetExternalPresent)GetProcAddress(h, "Dxex_SetExternalPresent");
+        }
+    }
+    if (s_fn) {
+        s_fn(active);
+    }
+}
+
 HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
     if (g_InHook)
         return g_OriginalPresent(pSwapChain, SyncInterval, Flags);
@@ -73,11 +88,13 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInt
     //              " VT=" + std::to_string((uintptr_t)(*(void***)pSwapChain)) + "]");
     OnDXPresent(pSwapChain);
     if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, Flags)) {
+        SetDxexExternalPresent(true);
         if (sd && (fgPhase == 1u || fgPhase == 2u)) {
             InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
         }
         return S_OK; // Plugin handled presentation (e.g. Frame Generation)
     }
+    SetDxexExternalPresent(false);
     HRESULT hr = g_OriginalPresent(pSwapChain, SyncInterval, Flags);
     if (sd && (fgPhase == 1u || fgPhase == 2u)) {
         InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
@@ -103,11 +120,13 @@ HRESULT STDMETHODCALLTYPE HookedPresent1(
     }
     OnDXPresent(pSwapChain);
     if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, PresentFlags)) {
+        SetDxexExternalPresent(true);
         if (sd && (fgPhase == 1u || fgPhase == 2u)) {
             InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
         }
         return S_OK; // Plugin handled presentation (e.g. Frame Generation)
     }
+    SetDxexExternalPresent(false);
     HRESULT hr = g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
     if (sd && (fgPhase == 1u || fgPhase == 2u)) {
         InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);

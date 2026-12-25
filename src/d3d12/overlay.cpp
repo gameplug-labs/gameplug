@@ -48,6 +48,7 @@ static ID3D12DescriptorHeap* g_pd3dRtvDescHeap = nullptr;
 static ID3D12DescriptorHeap* g_pd3dSrvDescHeap = nullptr;
 std::mutex g_QueueMtx;
 ID3D12CommandQueue* g_pd3dCommandQueue = nullptr;
+static ID3D12CommandQueue* g_lastPresentQueue = nullptr;
 static ID3D12GraphicsCommandList* g_pd3dCommandList = nullptr;
 static ID3D12Resource* g_backBuffers[8] = {};
 static FrameContext* g_frameContext = nullptr;
@@ -381,6 +382,7 @@ void CleanupDX12(bool isResize) {
         if (g_pd3dCommandQueue) {
             g_pd3dCommandQueue = nullptr;
         }
+        g_lastPresentQueue = nullptr;
 
         if (g_pd3d12Device) {
             if (!isResize) {
@@ -585,7 +587,9 @@ static ID3D12CommandAllocator* g_activeCmdAllocator = nullptr;
 static ID3D12CommandQueue* g_activeCmdQueue = nullptr;
 
 extern "C" __declspec(dllexport) ID3D12CommandQueue* GamePlug_GetActiveDX12CommandQueue() {
-    return g_activeCmdQueue;
+    if (g_activeCmdQueue) return g_activeCmdQueue;
+    if (g_pd3dCommandQueue) return g_pd3dCommandQueue;
+    return g_lastPresentQueue;
 }
 
 extern "C" __declspec(dllexport) bool GamePlug_FlushActiveDX12CommandList() {
@@ -851,6 +855,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 g_pd3dCommandList->Reset(ctx.CommandAllocator, NULL);
                 g_activeCmdAllocator = ctx.CommandAllocator;
                 g_activeCmdQueue = pQueue;
+                g_lastPresentQueue = pQueue;
 
                 // In DX12, the SwapChain back buffer MUST be in D3D12_RESOURCE_STATE_PRESENT
                 // state when Present() is called. We can safely assume StateBefore is PRESENT.

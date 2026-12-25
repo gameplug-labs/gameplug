@@ -390,6 +390,17 @@ STDMETHODIMP ProxyDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS* pPP) {
     return hr;
 }
 
+static void WaitForFgPresentDone(volatile LONG* doneFlag) {
+    uint32_t spinCount = 0;
+    while (InterlockedCompareExchange(doneFlag, 0, 0) == 0 && spinCount < 50000) {
+        YieldProcessor();
+        spinCount++;
+    }
+    for (uint32_t ms = 0; InterlockedCompareExchange(doneFlag, 0, 0) == 0 && ms < 100; ++ms) {
+        Sleep(1);
+    }
+}
+
 STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWND hW, CONST RGNDATA* pR) {
     UpdateScaledResolution();
     if (!m_jitterReadyForFrame) {
@@ -429,6 +440,29 @@ STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWN
         OverlayRenderer::Get().Render(m_pReal, m_displayW, m_displayH);
     }
     m_jitterReadyForFrame = false;
+
+    auto& sharedData = GamePlug::UpscalerManager::Get().GetSharedFrameData();
+    if (InterlockedCompareExchange((volatile LONG*)&sharedData.fgRequestDoublePresent, 0, 0)) {
+        // Present 1: Interpolated frame
+        InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 1);
+        InterlockedExchange((volatile LONG*)&sharedData.fgVulkanPresentDone, 0);
+        m_pReal->Present(NULL, NULL, hW, pR);
+
+        // Wait for dxex12 presentation thread to consume and complete Present 1
+        WaitForFgPresentDone((volatile LONG*)&sharedData.fgVulkanPresentDone);
+
+        // Present 2: Real frame
+        InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 2);
+        InterlockedExchange((volatile LONG*)&sharedData.fgVulkanPresentDone, 0);
+        HRESULT hr = m_pReal->Present(NULL, NULL, hW, pR);
+
+        // Ensure dxex12 presentation thread sees phase 2 before resetting to 0
+        WaitForFgPresentDone((volatile LONG*)&sharedData.fgVulkanPresentDone);
+
+        InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 0);
+        return hr;
+    }
+
     return m_pReal->Present(NULL, NULL, hW, pR);
 }
 
@@ -1091,6 +1125,29 @@ STDMETHODIMP ProxyDirect3DDevice9::PresentEx(CONST RECT* pSR, CONST RECT* pDR, H
         return E_NOTIMPL;
     }
     m_jitterReadyForFrame = false;
+
+    auto& sharedData = GamePlug::UpscalerManager::Get().GetSharedFrameData();
+    if (InterlockedCompareExchange((volatile LONG*)&sharedData.fgRequestDoublePresent, 0, 0)) {
+        // Present 1: Interpolated frame
+        InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 1);
+        InterlockedExchange((volatile LONG*)&sharedData.fgVulkanPresentDone, 0);
+        m_pRealEx->PresentEx(NULL, NULL, hW, pR, F);
+
+        // Wait for dxex12 presentation thread to consume and complete Present 1
+        WaitForFgPresentDone((volatile LONG*)&sharedData.fgVulkanPresentDone);
+
+        // Present 2: Real frame
+        InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 2);
+        InterlockedExchange((volatile LONG*)&sharedData.fgVulkanPresentDone, 0);
+        HRESULT hr = m_pRealEx->PresentEx(NULL, NULL, hW, pR, F);
+
+        // Ensure dxex12 presentation thread sees phase 2 before resetting to 0
+        WaitForFgPresentDone((volatile LONG*)&sharedData.fgVulkanPresentDone);
+
+        InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 0);
+        return hr;
+    }
+
     return m_pRealEx->PresentEx(NULL, NULL, hW, pR, F);
 }
 

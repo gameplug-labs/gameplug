@@ -57,19 +57,32 @@ HRESULT STDMETHODCALLTYPE HookedQueryInterface(IUnknown* pUnk, REFIID riid, void
     return hr;
 }
 
+extern "C" GamePlugSharedFrameData* GamePlug_GetSharedFrameData();
+
 HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
     if (g_InHook)
         return g_OriginalPresent(pSwapChain, SyncInterval, Flags);
     ScopedRecursionGuard guard;
 
-    g_frameCount++;
+    GamePlugSharedFrameData* sd = GamePlug_GetSharedFrameData();
+    const uint32_t fgPhase = sd ? (uint32_t)InterlockedCompareExchange((volatile LONG*)&sd->fgPresentPhase, 0, 0) : 0u;
+    if (fgPhase != 2u) {
+        g_frameCount++;
+    }
     // Logger::info("HookedPresent Entry [SC=" + std::to_string((uintptr_t)pSwapChain) +
     //              " VT=" + std::to_string((uintptr_t)(*(void***)pSwapChain)) + "]");
     OnDXPresent(pSwapChain);
     if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, Flags)) {
+        if (sd && (fgPhase == 1u || fgPhase == 2u)) {
+            InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
+        }
         return S_OK; // Plugin handled presentation (e.g. Frame Generation)
     }
-    return g_OriginalPresent(pSwapChain, SyncInterval, Flags);
+    HRESULT hr = g_OriginalPresent(pSwapChain, SyncInterval, Flags);
+    if (sd && (fgPhase == 1u || fgPhase == 2u)) {
+        InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
+    }
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE HookedPresent1(
@@ -78,16 +91,28 @@ HRESULT STDMETHODCALLTYPE HookedPresent1(
         return g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
     ScopedRecursionGuard guard;
 
+    GamePlugSharedFrameData* sd = GamePlug_GetSharedFrameData();
+    const uint32_t fgPhase = sd ? (uint32_t)InterlockedCompareExchange((volatile LONG*)&sd->fgPresentPhase, 0, 0) : 0u;
+
     static uint64_t s_present1Calls = 0;
     if (s_present1Calls++ % 60 == 0) {
         Logger::info("HookedPresent1 Entry [" + std::to_string(s_present1Calls) + "] SC=" + std::to_string((uintptr_t)pSwapChain));
     }
-    g_frameCount++;
+    if (fgPhase != 2u) {
+        g_frameCount++;
+    }
     OnDXPresent(pSwapChain);
     if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, PresentFlags)) {
+        if (sd && (fgPhase == 1u || fgPhase == 2u)) {
+            InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
+        }
         return S_OK; // Plugin handled presentation (e.g. Frame Generation)
     }
-    return g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
+    HRESULT hr = g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
+    if (sd && (fgPhase == 1u || fgPhase == 2u)) {
+        InterlockedExchange((volatile LONG*)&sd->fgVulkanPresentDone, 1);
+    }
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE HookedResizeBuffers(

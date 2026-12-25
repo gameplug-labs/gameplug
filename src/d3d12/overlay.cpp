@@ -919,7 +919,13 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 if ((upscalingEnabled || fgEnabled) && !DX12UpscalerManager::Get().WasUpscaledThisFrame()) {
                     {
                         std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
-                        if (upscalingEnabled && g_lastEngineRenderTarget && g_lastEngineRenderTarget != pBackBuffer) {
+                        uint32_t targetRW = width, targetRH = height;
+                        DX12UpscalerManager::Get().GetTargetResolution(width, height, targetRW, targetRH);
+                        const bool isNativeRes = (targetRW == width && targetRH == height);
+                        // At native resolution (DLAA / Native AA / FG-only), multiple full-res RTs exist (e.g., 992140024 vs 992396176)
+                        // and first-match discovery can latch onto an intermediate RT instead of the final frame.
+                        // Copy directly from pBackBuffer (pre-ImGui) instead, which holds the exact final rendered scene.
+                        if (!isNativeRes && upscalingEnabled && g_lastEngineRenderTarget && g_lastEngineRenderTarget != pBackBuffer) {
                             capturedRT = g_lastEngineRenderTarget;
                             capturedRT->AddRef();
                         }

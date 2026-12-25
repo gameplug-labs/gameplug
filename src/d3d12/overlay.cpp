@@ -581,6 +581,28 @@ IDXGISwapChain* GetCurrentDXSwapChain() {
 
 extern "C" GamePlugSharedFrameData* GamePlug_GetSharedFrameData();
 
+static ID3D12CommandAllocator* g_activeCmdAllocator = nullptr;
+static ID3D12CommandQueue* g_activeCmdQueue = nullptr;
+
+extern "C" __declspec(dllexport) ID3D12CommandQueue* GamePlug_GetActiveDX12CommandQueue() {
+    return g_activeCmdQueue;
+}
+
+extern "C" __declspec(dllexport) bool GamePlug_FlushActiveDX12CommandList() {
+    if (!g_pd3dCommandList || !g_activeCmdAllocator || !g_activeCmdQueue)
+        return false;
+    if (FAILED(g_pd3dCommandList->Close()))
+        return false;
+    ID3D12CommandList* lists[] = { g_pd3dCommandList };
+    g_activeCmdQueue->ExecuteCommandLists(1, lists);
+    SyncDX12Capture(g_activeCmdQueue);
+    if (FAILED(g_activeCmdAllocator->Reset()))
+        return false;
+    if (FAILED(g_pd3dCommandList->Reset(g_activeCmdAllocator, nullptr)))
+        return false;
+    return true;
+}
+
 void OnDXPresent(IDXGISwapChain* pSwapChain) {
     if (GamePlugSharedFrameData* sd = GamePlug_GetSharedFrameData()) {
         if (InterlockedCompareExchange((volatile LONG*)&sd->fgPresentPhase, 0, 0) == 2) {
@@ -827,6 +849,8 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                 ctx.CommandAllocator->Reset();
                 g_pd3dCommandList->Reset(ctx.CommandAllocator, NULL);
+                g_activeCmdAllocator = ctx.CommandAllocator;
+                g_activeCmdQueue = pQueue;
 
                 // In DX12, the SwapChain back buffer MUST be in D3D12_RESOURCE_STATE_PRESENT
                 // state when Present() is called. We can safely assume StateBefore is PRESENT.
@@ -1015,6 +1039,8 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 fullScissor.bottom = (LONG)height;
                 g_pd3dCommandList->RSSetScissorRects(1, &fullScissor);
 
+                g_activeCmdAllocator = nullptr;
+                g_activeCmdQueue = nullptr;
                 g_pd3dCommandList->Close();
 
                 ID3D12CommandList* lists[] = {g_pd3dCommandList};

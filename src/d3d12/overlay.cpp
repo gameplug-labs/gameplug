@@ -450,7 +450,7 @@ bool InitImGuiDX12(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* pQueue) {
     {
         D3D12_DESCRIPTOR_HEAP_DESC desc = {};
         desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        desc.NumDescriptors = 1;
+        desc.NumDescriptors = 4; // [0]=ImGui font, [1]=Source, [2]=Depth, [3]=MV debug previews
         desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         desc.NodeMask = 0;
 
@@ -550,6 +550,7 @@ bool InitImGuiDX12(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* pQueue) {
     // Load Plugins
     PluginManager::Get().LoadPlugins();
     DX12UpscalerManager::Get().InitDX12(g_pd3d12Device, pQueue);
+    DX12UpscalerManager::Get().SetDebugDescriptorHeap(g_pd3dSrvDescHeap, 1);
     DX12UpscalerManager::Get().SetCurrentSwapChain(pSwapChain);
     DX12UpscalerManager::Get().UpdateDimensions(sd.BufferDesc.Width, sd.BufferDesc.Height);
 
@@ -864,6 +865,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         ImGuiOverlayShared::DrawUI(width, height, [width, height]() {
                             DX12UpscalerManager::Get().RenderUI(g_realFPS, width, height);
                         });
+                        DX12UpscalerManager::Get().RenderDebugPreviewWindow();
                     }
                     ImGui::Render();
                     g_needsNewImGuiFrame = false;

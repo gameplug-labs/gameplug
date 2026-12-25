@@ -105,6 +105,9 @@ void ProxyDirect3DDevice9::UpdateScaledResolution() {
     }
 }
 
+extern "C" void GamePlug_PushSharedFrameSnapshot();
+extern "C" void GamePlug_ClearSharedFrameSnapshots();
+
 void ProxyDirect3DDevice9::UpdateJitterAndFrameIndex() {
     GamePlug::UpscalerManager::Get().UpdateJitterAndFrameIndex();
 }
@@ -370,6 +373,7 @@ STDMETHODIMP ProxyDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS* pPP) {
     HRESULT hr = m_pReal->Reset(&realPP);
     Logger::info("Reset: m_pReal->Reset returned hr={:08X}", (uint32_t)hr);
     if (SUCCEEDED(hr)) {
+        GamePlug_ClearSharedFrameSnapshots();
         pPP->BackBufferWidth = scaledW;
         pPP->BackBufferHeight = scaledH;
         if (m_isUpscaling) {
@@ -446,6 +450,7 @@ STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWN
         // Present 1: Interpolated frame
         InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 1);
         InterlockedExchange((volatile LONG*)&sharedData.fgVulkanPresentDone, 0);
+        GamePlug_PushSharedFrameSnapshot();
         m_pReal->Present(NULL, NULL, hW, pR);
 
         // Wait for dxex12 presentation thread to consume and complete Present 1
@@ -463,6 +468,7 @@ STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWN
         return hr;
     }
 
+    GamePlug_PushSharedFrameSnapshot();
     return m_pReal->Present(NULL, NULL, hW, pR);
 }
 
@@ -652,12 +658,12 @@ STDMETHODIMP ProxyDirect3DDevice9::Clear(DWORD C, CONST D3DRECT* pR, DWORD F, D3
 }
 
 STDMETHODIMP ProxyDirect3DDevice9::SetTransform(D3DTRANSFORMSTATETYPE S, CONST D3DMATRIX* pM) {
-    if (S == D3DTS_PROJECTION && pM) {
-        D3DMATRIX modifiedM;
-        if (GamePlug::UpscalerManager::Get().ProcessSetTransform(S, pM, modifiedM)) {
-            return m_pReal->SetTransform(S, &modifiedM);
-        }
-    }
+    // if (S == D3DTS_PROJECTION && pM) {
+    //     D3DMATRIX modifiedM;
+    //     if (GamePlug::UpscalerManager::Get().ProcessSetTransform(S, pM, modifiedM)) {
+    //         return m_pReal->SetTransform(S, &modifiedM);
+    //     }
+    // }
     return m_pReal->SetTransform(S, pM);
 }
 
@@ -961,12 +967,12 @@ STDMETHODIMP ProxyDirect3DDevice9::GetVertexShader(IDirect3DVertexShader9** ppS)
 }
 
 STDMETHODIMP ProxyDirect3DDevice9::SetVertexShaderConstantF(UINT SR, CONST float* pCD, UINT V4C) {
-    if (pCD && V4C >= 4) {
-        std::vector<float> modifiedCD;
-        if (GamePlug::UpscalerManager::Get().ProcessSetVertexShaderConstantF(SR, pCD, V4C, modifiedCD)) {
-            return m_pReal->SetVertexShaderConstantF(SR, modifiedCD.data(), V4C);
-        }
-    }
+    // if (pCD && V4C >= 4) {
+    //     std::vector<float> modifiedCD;
+    //     if (GamePlug::UpscalerManager::Get().ProcessSetVertexShaderConstantF(SR, pCD, V4C, modifiedCD)) {
+    //         return m_pReal->SetVertexShaderConstantF(SR, modifiedCD.data(), V4C);
+    //     }
+    // }
     return m_pReal->SetVertexShaderConstantF(SR, pCD, V4C);
 }
 
@@ -1131,6 +1137,7 @@ STDMETHODIMP ProxyDirect3DDevice9::PresentEx(CONST RECT* pSR, CONST RECT* pDR, H
         // Present 1: Interpolated frame
         InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 1);
         InterlockedExchange((volatile LONG*)&sharedData.fgVulkanPresentDone, 0);
+        GamePlug_PushSharedFrameSnapshot();
         m_pRealEx->PresentEx(NULL, NULL, hW, pR, F);
 
         // Wait for dxex12 presentation thread to consume and complete Present 1
@@ -1148,6 +1155,7 @@ STDMETHODIMP ProxyDirect3DDevice9::PresentEx(CONST RECT* pSR, CONST RECT* pDR, H
         return hr;
     }
 
+    GamePlug_PushSharedFrameSnapshot();
     return m_pRealEx->PresentEx(NULL, NULL, hW, pR, F);
 }
 

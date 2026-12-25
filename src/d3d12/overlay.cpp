@@ -595,6 +595,22 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
     std::lock_guard<std::recursive_mutex> lock(g_DXMtx);
     DX12UpscalerManager::Get().NewFrame();
+    {
+        using PFN_ConsumeSnap = bool(__cdecl*)();
+        static PFN_ConsumeSnap s_consumeSnap = nullptr;
+        static bool s_consumeResolved = false;
+        if (!s_consumeResolved) {
+            s_consumeResolved = true;
+            HMODULE hSelf = nullptr;
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    (LPCSTR)&OnDXPresent, &hSelf) && hSelf) {
+                s_consumeSnap = reinterpret_cast<PFN_ConsumeSnap>(GetProcAddress(hSelf, "GamePlug_ConsumeSharedFrameSnapshot"));
+            }
+        }
+        if (s_consumeSnap) {
+            s_consumeSnap();
+        }
+    }
     if (g_pendingResize) {
         Logger::info("DX12: Handling deferred resize safely");
         g_ImGuiInitialized = false;

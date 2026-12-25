@@ -940,9 +940,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                             depthSubresource = g_lastDepthSubresource;
                         }
                     }
-                    Logger::warn("OnDXPresent:capturedRT before");
                     if (capturedRT) {
-                        Logger::warn("OnDXPresent:capturedRT in");
                         D3D12_RESOURCE_STATES srcStateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
                         if (g_ResourceStates.count(capturedRT)) {
                             srcStateBefore = g_ResourceStates[capturedRT];
@@ -965,7 +963,6 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                         }
                         TransitionResource(g_pd3dCommandList, capturedRT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, srcStateBefore);
                     } else if (ID3D12Resource* copySrc = EnsureUpscaleSourceCopy(g_pd3d12Device, desc)) {
-                        Logger::warn("OnDXPresent:capturedRT skip");
                         D3D12_RESOURCE_STATES depthStateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
                         if (capturedDepth && g_ResourceStates.count(capturedDepth)) {
                             depthStateBefore = g_ResourceStates[capturedDepth];

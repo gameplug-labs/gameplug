@@ -662,12 +662,12 @@ STDMETHODIMP ProxyDirect3DDevice9::Clear(DWORD C, CONST D3DRECT* pR, DWORD F, D3
 }
 
 STDMETHODIMP ProxyDirect3DDevice9::SetTransform(D3DTRANSFORMSTATETYPE S, CONST D3DMATRIX* pM) {
-    // if (S == D3DTS_PROJECTION && pM) {
-    //     D3DMATRIX modifiedM;
-    //     if (GamePlug::UpscalerManager::Get().ProcessSetTransform(S, pM, modifiedM)) {
-    //         return m_pReal->SetTransform(S, &modifiedM);
-    //     }
-    // }
+    if (S == D3DTS_PROJECTION && pM) {
+        D3DMATRIX modifiedM;
+        if (GamePlug::UpscalerManager::Get().ProcessSetTransform(S, pM, modifiedM)) {
+            return m_pReal->SetTransform(S, &modifiedM);
+        }
+    }
     return m_pReal->SetTransform(S, pM);
 }
 
@@ -971,12 +971,12 @@ STDMETHODIMP ProxyDirect3DDevice9::GetVertexShader(IDirect3DVertexShader9** ppS)
 }
 
 STDMETHODIMP ProxyDirect3DDevice9::SetVertexShaderConstantF(UINT SR, CONST float* pCD, UINT V4C) {
-    // if (pCD && V4C >= 4) {
-    //     std::vector<float> modifiedCD;
-    //     if (GamePlug::UpscalerManager::Get().ProcessSetVertexShaderConstantF(SR, pCD, V4C, modifiedCD)) {
-    //         return m_pReal->SetVertexShaderConstantF(SR, modifiedCD.data(), V4C);
-    //     }
-    // }
+    if (pCD && V4C >= 4) {
+        std::vector<float> modifiedCD;
+        if (GamePlug::UpscalerManager::Get().ProcessSetVertexShaderConstantF(SR, pCD, V4C, modifiedCD)) {
+            return m_pReal->SetVertexShaderConstantF(SR, modifiedCD.data(), V4C);
+        }
+    }
     return m_pReal->SetVertexShaderConstantF(SR, pCD, V4C);
 }
 

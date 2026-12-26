@@ -608,11 +608,13 @@ extern "C" __declspec(dllexport) bool GamePlug_FlushActiveDX12CommandList() {
 }
 
 void OnDXPresent(IDXGISwapChain* pSwapChain) {
+    /*
     if (GamePlugSharedFrameData* sd = GamePlug_GetSharedFrameData()) {
         if (InterlockedCompareExchange((volatile LONG*)&sd->fgPresentPhase, 0, 0) == 2) {
             return; // Phase 2 of D3D9 double-Present: PresentFrameDX12 restores saved real frame.
         }
     }
+    */
 
     {
         std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);

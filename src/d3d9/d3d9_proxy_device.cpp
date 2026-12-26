@@ -394,6 +394,7 @@ STDMETHODIMP ProxyDirect3DDevice9::Reset(D3DPRESENT_PARAMETERS* pPP) {
     return hr;
 }
 
+/*
 static void WaitForFgPresentDone(volatile LONG* doneFlag) {
     uint32_t spinCount = 0;
     while (InterlockedCompareExchange(doneFlag, 0, 0) == 0 && spinCount < 50000) {
@@ -404,6 +405,7 @@ static void WaitForFgPresentDone(volatile LONG* doneFlag) {
         Sleep(1);
     }
 }
+*/
 
 STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWND hW, CONST RGNDATA* pR) {
     UpdateScaledResolution();
@@ -445,6 +447,7 @@ STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWN
     }
     m_jitterReadyForFrame = false;
 
+    /*
     auto& sharedData = GamePlug::UpscalerManager::Get().GetSharedFrameData();
     if (InterlockedCompareExchange((volatile LONG*)&sharedData.fgRequestDoublePresent, 0, 0)) {
         // Present 1: Interpolated frame
@@ -467,6 +470,7 @@ STDMETHODIMP ProxyDirect3DDevice9::Present(CONST RECT* pSR, CONST RECT* pDR, HWN
         InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 0);
         return hr;
     }
+    */
 
     GamePlug_PushSharedFrameSnapshot();
     return m_pReal->Present(NULL, NULL, hW, pR);
@@ -1132,6 +1136,7 @@ STDMETHODIMP ProxyDirect3DDevice9::PresentEx(CONST RECT* pSR, CONST RECT* pDR, H
     }
     m_jitterReadyForFrame = false;
 
+    /*
     auto& sharedData = GamePlug::UpscalerManager::Get().GetSharedFrameData();
     if (InterlockedCompareExchange((volatile LONG*)&sharedData.fgRequestDoublePresent, 0, 0)) {
         // Present 1: Interpolated frame
@@ -1154,6 +1159,7 @@ STDMETHODIMP ProxyDirect3DDevice9::PresentEx(CONST RECT* pSR, CONST RECT* pDR, H
         InterlockedExchange((volatile LONG*)&sharedData.fgPresentPhase, 0);
         return hr;
     }
+    */
 
     GamePlug_PushSharedFrameSnapshot();
     return m_pRealEx->PresentEx(NULL, NULL, hW, pR, F);

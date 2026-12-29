@@ -1,4 +1,4 @@
-# Changelog
+0# Changelog
 
 All notable changes to this project will be documented in this file.
 
@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.1.0] - 2026-11-29
+
+### Changed
+- d3d12 overlay fixes
+- default d3d12 hook table index
+- 32 bit d3d12
+
+## [1.0.8] - 2026-07-21
+
+### Added
+- Added Vulkan graphic API function hooks to the plugin interface
+- Added `vk_graphic_api_plugin` example.
+- Added `plugin_vulkan.h` for Vulkan plugin development.
+
+### Changed
+- Update plugin path name to small letters - `gameplug/plugins`
+
+## [1.0.7] - 2026-07-18
+
+### Added
+- Added `winmm.dll` proxy builds for Vulkan and D3D9, D3D10, D3D11, and D3D12.
+- Added MinHook-based Vulkan loader interception, avoiding Vulkan-layer registration conflicts with overlays such as RivaTuner Statistics Server (RTSS).
+
+### Changed
+- Upgraded C++ standard (`CMAKE_CXX_STANDARD`) to C++23 for the main project.
+- Change Shortcut key to ctrl + f1 or ~
+- UI updated
+
+### Removed
+- Removed the legacy Vulkan-layer environment setup (`VK_LAYER_PATH` and `VK_INSTANCE_LAYERS`) from the D3D9 framework.
+- Removed unused Vulkan layer-negotiation callbacks from the MinHook-based interception path.
 
 ## [1.0.6] - 2026-07-02
 

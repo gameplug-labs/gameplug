@@ -336,11 +336,12 @@ HRESULT STDMETHODCALLTYPE HookedCreateCommandQueue(
             // Force registration immediately (bypass GetDesc ABI issues)
             extern ID3D12CommandQueue* g_pd3dCommandQueue;
             extern std::mutex g_QueueMtx;
+            extern bool IsDX12OverlayInitialized();
             extern void HookCommandQueue(ID3D12CommandQueue * pQueue);
 
             {
                 std::lock_guard<std::mutex> lock2(g_QueueMtx);
-                if (g_pd3dCommandQueue != pQueue) {
+                if (!IsDX12OverlayInitialized() && g_pd3dCommandQueue != pQueue) {
                     Logger::info("DX12: Primary Graphics Queue identified directly at creation: " + std::to_string((uintptr_t)pQueue));
                     g_pd3dCommandQueue = pQueue;
                     HookCommandQueue(pQueue);

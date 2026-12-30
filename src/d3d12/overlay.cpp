@@ -35,6 +35,7 @@ enum class DXVersion { Unknown, DX12 };
 
 static DXVersion g_DXVersion = DXVersion::Unknown;
 static bool g_ImGuiInitialized = false;
+bool IsDX12OverlayInitialized() { return g_ImGuiInitialized; }
 static bool g_Visible = true;
 static bool g_ShowKeyWasPressed = false;
 static WNDPROC g_OriginalWndProc = nullptr;
@@ -241,6 +242,11 @@ void SetDX12CommandQueue(ID3D12CommandQueue* pQueue) {
     }
 
     std::lock_guard<std::mutex> lock(g_QueueMtx);
+    // Keep the primary swapchain queue locked once ImGui is initialized so helper/pacer queues
+    // (e.g., Streamline/DLSS-G internal queues) never hijack g_pd3dCommandQueue.
+    if (g_ImGuiInitialized && g_pd3dCommandQueue != nullptr) {
+        return;
+    }
     // If we already know the swapchain queue, do not overwrite it with a secondary queue
     if (g_currentSwapChain && g_CommandQueueOffset != 0) {
         ID3D12CommandQueue* scQueue = *(ID3D12CommandQueue**)((uintptr_t)g_currentSwapChain + g_CommandQueueOffset);

@@ -58,7 +58,7 @@ HRESULT STDMETHODCALLTYPE HookedQueryInterface(IUnknown* pUnk, REFIID riid, void
 }
 
 HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags) {
-    if (g_InHook)
+    if (g_InHook || DX12UpscalerManager::Get().ShouldIgnoreSwapChain(pSwapChain))
         return g_OriginalPresent(pSwapChain, SyncInterval, Flags);
     ScopedRecursionGuard guard;
 
@@ -72,7 +72,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInt
 
 HRESULT STDMETHODCALLTYPE HookedPresent1(
     IDXGISwapChain1* pSwapChain, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS* pPresentParameters) {
-    if (g_InHook)
+    if (g_InHook || DX12UpscalerManager::Get().ShouldIgnoreSwapChain(pSwapChain))
         return g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
     ScopedRecursionGuard guard;
 

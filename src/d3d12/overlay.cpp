@@ -81,7 +81,6 @@ ID3D12Resource* g_lastEngineDepthBuffer = nullptr;
 uint64_t g_lastDepthFrame = 0;
 UINT g_lastDepthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 static uint64_t g_frameCounter = 0;
-static float g_realFPS = 0.0f;
 static bool g_needsNewImGuiFrame = true;
 static uint64_t g_lastInjectionFrame = 0xFFFFFFFFFFFFFFFF;
 static uint32_t g_CommandQueueOffset = 0;
@@ -616,16 +615,6 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
         g_ImGuiInitialized = false;
         g_pendingResize = false;
     }
-    // Stable FPS Calculation
-    static auto lastTime = std::chrono::high_resolution_clock::now();
-    auto currentTime = std::chrono::high_resolution_clock::now();
-    float dt = std::chrono::duration<float>(currentTime - lastTime).count();
-    if (dt > 0.0001f) {
-        float instantFPS = 1.0f / dt;
-        g_realFPS = (g_realFPS * 0.9f) + (instantFPS * 0.1f);
-    }
-    lastTime = currentTime;
-
     g_frameCounter++;
 
      // Toggle Visibility with Ctrl + F1 key, or ` key (VK_OEM_3)
@@ -874,7 +863,7 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                     if (g_Visible) {
                         ImGuiOverlayShared::DrawUI(width, height, [width, height]() {
-                            DX12UpscalerManager::Get().RenderUI(g_realFPS, width, height);
+                            DX12UpscalerManager::Get().RenderUI(0.0f, width, height);
                         });
                     }
                     ImGui::Render();

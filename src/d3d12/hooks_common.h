@@ -52,8 +52,20 @@ typedef HRESULT(STDMETHODCALLTYPE* PFN_CreateSwapChainForHwnd)(IDXGIFactory2* pF
 typedef HRESULT(STDMETHODCALLTYPE* PFN_CreateSwapChainForComposition)(IDXGIFactory2* pFactory, IUnknown* pDevice,
     const DXGI_SWAP_CHAIN_DESC1* pDesc, IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain);
 
+typedef void(STDMETHODCALLTYPE* PFN_CopyTextureRegion)(ID3D12GraphicsCommandList* pList,
+    const D3D12_TEXTURE_COPY_LOCATION* pDst, UINT DstX, UINT DstY, UINT DstZ,
+    const D3D12_TEXTURE_COPY_LOCATION* pSrc, const D3D12_BOX* pSrcBox);
+typedef void(STDMETHODCALLTYPE* PFN_CopyResource)(
+    ID3D12GraphicsCommandList* pList, ID3D12Resource* pDstResource, ID3D12Resource* pSrcResource);
+typedef void(STDMETHODCALLTYPE* PFN_ResolveSubresource)(ID3D12GraphicsCommandList* pList,
+    ID3D12Resource* pDstResource, UINT DstSubresource, ID3D12Resource* pSrcResource, UINT SrcSubresource, DXGI_FORMAT Format);
+typedef void(STDMETHODCALLTYPE* PFN_ClearDepthStencilView)(ID3D12GraphicsCommandList* pList,
+    D3D12_CPU_DESCRIPTOR_HANDLE DepthStencilView, D3D12_CLEAR_FLAGS ClearFlags, FLOAT Depth, UINT8 Stencil,
+    UINT NumRects, const D3D12_RECT* pRects);
 typedef void(STDMETHODCALLTYPE* PFN_CreateRenderTargetView)(ID3D12Device* pDevice, ID3D12Resource* pResource,
     const D3D12_RENDER_TARGET_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor);
+typedef void(STDMETHODCALLTYPE* PFN_CreateDepthStencilView)(ID3D12Device* pDevice, ID3D12Resource* pResource,
+    const D3D12_DEPTH_STENCIL_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor);
 
 typedef HRESULT(WINAPI* PFN_CreateDXGIFactory)(REFIID riid, void** ppFactory);
 typedef HRESULT(WINAPI* PFN_CreateDXGIFactory2)(UINT Flags, REFIID riid, void** ppFactory);
@@ -79,7 +91,12 @@ extern PFN_CreatePlacedResource g_OriginalCreatePlacedResource;
 extern PFN_CreateSwapChain g_OriginalCreateSwapChain;
 extern PFN_CreateSwapChainForHwnd g_OriginalCreateSwapChainForHwnd;
 extern PFN_CreateSwapChainForComposition g_OriginalCreateSwapChainForComposition;
+extern PFN_CopyTextureRegion g_OriginalCopyTextureRegion;
+extern PFN_CopyResource g_OriginalCopyResource;
+extern PFN_ResolveSubresource g_OriginalResolveSubresource;
+extern PFN_ClearDepthStencilView g_OriginalClearDepthStencilView;
 extern PFN_CreateRenderTargetView g_OriginalCreateRenderTargetView;
+extern PFN_CreateDepthStencilView g_OriginalCreateDepthStencilView;
 extern PFN_CreateDXGIFactory g_OriginalCreateDXGIFactory;
 extern PFN_CreateDXGIFactory g_OriginalCreateDXGIFactory1;
 extern PFN_CreateDXGIFactory2 g_OriginalCreateDXGIFactory2;
@@ -92,6 +109,7 @@ extern bool g_IsResizing;
 extern thread_local bool g_InHook;
 
 extern std::unordered_map<SIZE_T, ID3D12Resource*> g_RTVToResource;
+extern std::unordered_map<SIZE_T, ID3D12Resource*> g_DSVToResource;
 extern std::unordered_map<ID3D12GraphicsCommandList*, ID3D12Resource*> g_CommandListTargets;
 extern std::set<ID3D12Resource*> g_OverriddenResources;
 extern std::set<ID3D12Resource*> g_NativeResources;
@@ -111,7 +129,11 @@ extern void SetDX12CommandQueue(ID3D12CommandQueue* pQueue);
 extern void SetDX12CommandQueueOffset(uint32_t offset);
 extern ID3D12CommandList* OnDXExecute(ID3D12CommandQueue* pQueue, bool isSignal);
 extern std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> g_ResourceStates;
+extern std::mutex g_StateMtx;
+extern D3D12_RESOURCE_STATES GetTrackedResourceState(ID3D12Resource* res, D3D12_RESOURCE_STATES fallbackState);
+extern void SetTrackedResourceState(ID3D12Resource* res, D3D12_RESOURCE_STATES state);
 extern void SetLastEngineRenderTarget(ID3D12Resource* pRes);
+extern void SetLastEngineDepthBuffer(ID3D12Resource* pRes, UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 
 // Recursion guard helper
 struct ScopedRecursionGuard {
@@ -124,8 +146,20 @@ void STDMETHODCALLTYPE HookedRSSetViewports(ID3D12GraphicsCommandList* pList, UI
 void STDMETHODCALLTYPE HookedRSSetScissorRects(ID3D12GraphicsCommandList* pList, UINT NumRects, const D3D12_RECT* pRects);
 void STDMETHODCALLTYPE HookedOMSetRenderTargets(ID3D12GraphicsCommandList* pList, UINT NumRTs, const D3D12_CPU_DESCRIPTOR_HANDLE* pRTVs,
     BOOL singleHandle, const D3D12_CPU_DESCRIPTOR_HANDLE* pDSV);
+void STDMETHODCALLTYPE HookedCopyTextureRegion(ID3D12GraphicsCommandList* pList,
+    const D3D12_TEXTURE_COPY_LOCATION* pDst, UINT DstX, UINT DstY, UINT DstZ,
+    const D3D12_TEXTURE_COPY_LOCATION* pSrc, const D3D12_BOX* pSrcBox);
+void STDMETHODCALLTYPE HookedCopyResource(
+    ID3D12GraphicsCommandList* pList, ID3D12Resource* pDstResource, ID3D12Resource* pSrcResource);
+void STDMETHODCALLTYPE HookedResolveSubresource(ID3D12GraphicsCommandList* pList,
+    ID3D12Resource* pDstResource, UINT DstSubresource, ID3D12Resource* pSrcResource, UINT SrcSubresource, DXGI_FORMAT Format);
+void STDMETHODCALLTYPE HookedClearDepthStencilView(ID3D12GraphicsCommandList* pList,
+    D3D12_CPU_DESCRIPTOR_HANDLE DepthStencilView, D3D12_CLEAR_FLAGS ClearFlags, FLOAT Depth, UINT8 Stencil,
+    UINT NumRects, const D3D12_RECT* pRects);
 void STDMETHODCALLTYPE HookedCreateRenderTargetView(ID3D12Device* pDevice, ID3D12Resource* pResource,
     const D3D12_RENDER_TARGET_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor);
+void STDMETHODCALLTYPE HookedCreateDepthStencilView(ID3D12Device* pDevice, ID3D12Resource* pResource,
+    const D3D12_DEPTH_STENCIL_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor);
 void STDMETHODCALLTYPE HookedExecuteCommandLists(
     ID3D12CommandQueue* pQueue, UINT NumCommandLists, ID3D12CommandList* const* ppCommandLists);
 void HookCommandQueue(ID3D12CommandQueue* pQueue);
@@ -167,6 +201,7 @@ void HandleNewFactory(IUnknown* pFactory);
 HRESULT WINAPI HookedCreateDXGIFactory(REFIID riid, void** ppFactory);
 HRESULT WINAPI HookedCreateDXGIFactory1(REFIID riid, void** ppFactory);
 HRESULT WINAPI HookedCreateDXGIFactory2(UINT Flags, REFIID riid, void** ppFactory);
+HMODULE GetSystemDXGIModule();
 void HookDXGIFactories();
 
 void SetCommandListRTSize(ID3D12GraphicsCommandList* pList, uint32_t w, uint32_t h);

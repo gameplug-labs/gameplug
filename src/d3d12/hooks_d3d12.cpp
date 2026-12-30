@@ -1,4 +1,5 @@
 #include "hooks_common.h"
+#include "upscaler_manager.h"
 
 namespace GamePlug {
 
@@ -18,39 +19,99 @@ std::pair<uint32_t, uint32_t> GetCommandListRTSize(ID3D12GraphicsCommandList* pL
     return {0, 0};
 }
 
-void STDMETHODCALLTYPE HookedRSSetViewports(ID3D12GraphicsCommandList* pList, UINT Count, const D3D12_VIEWPORT* pViewports) {
+void STDMETHODCALLTYPE HookedCopyTextureRegion(ID3D12GraphicsCommandList* pList,
+    const D3D12_TEXTURE_COPY_LOCATION* pDst, UINT DstX, UINT DstY, UINT DstZ,
+    const D3D12_TEXTURE_COPY_LOCATION* pSrc, const D3D12_BOX* pSrcBox) {
     if (g_InHook) {
+        g_OriginalCopyTextureRegion(pList, pDst, DstX, DstY, DstZ, pSrc, pSrcBox);
+        return;
+    }
+    ScopedRecursionGuard guard;
+
+    DX12UpscalerManager::Get().OnCopyTextureRegion(pList, pDst, DstX, DstY, DstZ, pSrc, pSrcBox);
+    g_OriginalCopyTextureRegion(pList, pDst, DstX, DstY, DstZ, pSrc, pSrcBox);
+}
+
+void STDMETHODCALLTYPE HookedCopyResource(
+    ID3D12GraphicsCommandList* pList, ID3D12Resource* pDstResource, ID3D12Resource* pSrcResource) {
+    if (g_InHook) {
+        g_OriginalCopyResource(pList, pDstResource, pSrcResource);
+        return;
+    }
+    ScopedRecursionGuard guard;
+
+    DX12UpscalerManager::Get().OnCopyResource(pList, pDstResource, pSrcResource);
+    g_OriginalCopyResource(pList, pDstResource, pSrcResource);
+}
+
+void STDMETHODCALLTYPE HookedResolveSubresource(ID3D12GraphicsCommandList* pList,
+    ID3D12Resource* pDstResource, UINT DstSubresource, ID3D12Resource* pSrcResource, UINT SrcSubresource, DXGI_FORMAT Format) {
+    if (g_InHook) {
+        g_OriginalResolveSubresource(pList, pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format);
+        return;
+    }
+    ScopedRecursionGuard guard;
+
+    DX12UpscalerManager::Get().OnResolveSubresource(pList, pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format);
+    g_OriginalResolveSubresource(pList, pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format);
+}
+
+void STDMETHODCALLTYPE HookedClearDepthStencilView(ID3D12GraphicsCommandList* pList,
+    D3D12_CPU_DESCRIPTOR_HANDLE DepthStencilView, D3D12_CLEAR_FLAGS ClearFlags, FLOAT Depth, UINT8 Stencil,
+    UINT NumRects, const D3D12_RECT* pRects) {
+    if (g_InHook) {
+        g_OriginalClearDepthStencilView(pList, DepthStencilView, ClearFlags, Depth, Stencil, NumRects, pRects);
+        return;
+    }
+    ScopedRecursionGuard guard;
+
+    ID3D12Resource* dsvRes = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_TrackingMtx);
+        auto it = g_DSVToResource.find(DepthStencilView.ptr);
+        if (it != g_DSVToResource.end())
+            dsvRes = it->second;
+    }
+    DX12UpscalerManager::Get().OnClearDepthStencilView(pList, dsvRes);
+    g_OriginalClearDepthStencilView(pList, DepthStencilView, ClearFlags, Depth, Stencil, NumRects, pRects);
+}
+
+void STDMETHODCALLTYPE HookedRSSetViewports(ID3D12GraphicsCommandList* pList, UINT Count, const D3D12_VIEWPORT* pViewports) {
+    if (g_InHook || !pViewports || Count == 0) {
         g_OriginalRSSetViewports(pList, Count, pViewports);
         return;
     }
     ScopedRecursionGuard guard;
 
-    if (Count > 0 && pViewports) {
-        g_OriginalRSSetViewports(pList, Count, pViewports);
+    D3D12_VIEWPORT scaled[D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT outCount = 0;
+    if (DX12UpscalerManager::Get().OnRSSetViewports(pList, Count, pViewports, scaled, outCount)) {
+        g_OriginalRSSetViewports(pList, outCount, scaled);
         return;
     }
     g_OriginalRSSetViewports(pList, Count, pViewports);
 }
 
 void STDMETHODCALLTYPE HookedRSSetScissorRects(ID3D12GraphicsCommandList* pList, UINT Count, const D3D12_RECT* pRects) {
-    if (g_InHook) {
+    if (g_InHook || !pRects || Count == 0) {
         g_OriginalRSSetScissorRects(pList, Count, pRects);
         return;
     }
     ScopedRecursionGuard guard;
 
-    if (Count > 0 && pRects) {
-        g_OriginalRSSetScissorRects(pList, Count, pRects);
+    D3D12_RECT scaled[D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT outCount = 0;
+    if (DX12UpscalerManager::Get().OnRSSetScissorRects(pList, Count, pRects, scaled, outCount)) {
+        g_OriginalRSSetScissorRects(pList, outCount, scaled);
         return;
     }
-
     g_OriginalRSSetScissorRects(pList, Count, pRects);
 }
 
 void STDMETHODCALLTYPE HookedOMSetRenderTargets(ID3D12GraphicsCommandList* pList, UINT NumRTs, const D3D12_CPU_DESCRIPTOR_HANDLE* pRTVs,
     BOOL singleHandle, const D3D12_CPU_DESCRIPTOR_HANDLE* pDSV) {
     static uint32_t s_logCount = 0;
-    if (s_logCount < 100) {
+    if (s_logCount < 20) {
         std::string targetInfo = "None";
         if (NumRTs > 0 && pRTVs) {
             std::lock_guard<std::mutex> lock(g_TrackingMtx);
@@ -68,15 +129,35 @@ void STDMETHODCALLTYPE HookedOMSetRenderTargets(ID3D12GraphicsCommandList* pList
     }
     ScopedRecursionGuard guard;
 
-    if (NumRTs > 0 && pRTVs) {
+    ID3D12Resource* rtvRes0 = nullptr;
+    ID3D12Resource* dsvRes = nullptr;
+    {
         std::lock_guard<std::mutex> lock(g_TrackingMtx);
-        // We only care about the first RT for viewport scaling purposes
-        if (g_RTVToResource.count(pRTVs[0].ptr)) {
-            g_CommandListTargets[pList] = g_RTVToResource[pRTVs[0].ptr];
+        if (NumRTs > 0 && pRTVs) {
+            auto it = g_RTVToResource.find(pRTVs[0].ptr);
+            if (it != g_RTVToResource.end()) {
+                rtvRes0 = it->second;
+                g_CommandListTargets[pList] = rtvRes0;
+            } else {
+                g_CommandListTargets.erase(pList);
+            }
         } else {
-            // If we don't know this RTV, clear the target for safety
             g_CommandListTargets.erase(pList);
         }
+        if (pDSV) {
+            auto it = g_DSVToResource.find(pDSV->ptr);
+            if (it != g_DSVToResource.end()) {
+                dsvRes = it->second;
+            }
+        }
+    }
+
+    D3D12_CPU_DESCRIPTOR_HANDLE localRTVs[D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    UINT localCount = 0;
+    if (DX12UpscalerManager::Get().OnOMSetRenderTargets(
+            pList, NumRTs, pRTVs, singleHandle, rtvRes0, dsvRes, localRTVs, localCount)) {
+        g_OriginalOMSetRenderTargets(pList, localCount, localRTVs, FALSE, pDSV);
+        return;
     }
 
     g_OriginalOMSetRenderTargets(pList, NumRTs, pRTVs, singleHandle, pDSV);
@@ -85,7 +166,7 @@ void STDMETHODCALLTYPE HookedOMSetRenderTargets(ID3D12GraphicsCommandList* pList
 void STDMETHODCALLTYPE HookedCreateRenderTargetView(ID3D12Device* pDevice, ID3D12Resource* pResource,
     const D3D12_RENDER_TARGET_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor) {
     static uint32_t s_logCount = 0;
-    if (s_logCount < 100) {
+    if (s_logCount < 20) {
         Logger::info("DX12: HookedCreateRenderTargetView triggered [Res=" + std::to_string((uintptr_t)pResource) + "]");
         s_logCount++;
     }
@@ -102,6 +183,22 @@ void STDMETHODCALLTYPE HookedCreateRenderTargetView(ID3D12Device* pDevice, ID3D1
     }
 
     g_OriginalCreateRenderTargetView(pDevice, pResource, pDesc, DestDescriptor);
+}
+
+void STDMETHODCALLTYPE HookedCreateDepthStencilView(ID3D12Device* pDevice, ID3D12Resource* pResource,
+    const D3D12_DEPTH_STENCIL_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor) {
+    if (g_InHook) {
+        g_OriginalCreateDepthStencilView(pDevice, pResource, pDesc, DestDescriptor);
+        return;
+    }
+    ScopedRecursionGuard guard;
+
+    if (pResource) {
+        std::lock_guard<std::mutex> lock(g_TrackingMtx);
+        g_DSVToResource[DestDescriptor.ptr] = pResource;
+    }
+
+    g_OriginalCreateDepthStencilView(pDevice, pResource, pDesc, DestDescriptor);
 }
 
 void STDMETHODCALLTYPE HookedExecuteCommandLists(
@@ -179,57 +276,17 @@ void STDMETHODCALLTYPE HookedResourceBarrier(ID3D12GraphicsCommandList* pList, U
     }
     ScopedRecursionGuard guard;
 
-    static int s_logCounter = 0;
     for (UINT i = 0; i < NumBarriers; i++) {
         if (pBarriers[i].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
             auto& t = pBarriers[i].Transition;
             ID3D12Resource* pRes = t.pResource;
-
-            // ALWAYS track resource states for all transitions
-            g_ResourceStates[pRes] = t.StateAfter;
-
-            D3D12_RESOURCE_DESC d = pRes->GetDesc();
-
-            uint32_t rw = d.Width;
-            uint32_t rh = d.Height;
-
-            // Safety: If upscaler haven't determined resolution yet, skip discovery to avoid picking noise
-
-            // TIGHTENED LOGIC: Source buffer MUST be very close to our internal render resolution
-            // We allow a small margin (5%) for engine padding/alignment
-            bool isValidSize = (d.Width >= rw * 0.95f && d.Width <= rw * 1.05f) && (d.Height >= rh * 0.95f && d.Height <= rh * 1.05f);
-
-            bool isRT = (t.StateAfter & D3D12_RESOURCE_STATE_RENDER_TARGET);
-
-            // Optimization: If we HAVE specifically overridden this resource, it's a near-certain match
-            bool isOurResource = false;
-            {
-                std::lock_guard<std::mutex> lock(g_TrackingMtx);
-                if (g_OverriddenResources.count(pRes)) {
-                    isOurResource = true;
-                }
-            }
-
-            if (!isOurResource) {
-                if (!isValidSize || !isRT)
-                    continue;
-            }
-
-            // Accept ONLY real scene buffers (HDR or high-quality SDR)
-            bool isSupportedFormat = (d.Format == DXGI_FORMAT_R11G11B10_FLOAT) || (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ||
-                                     (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
-
-            if (!isSupportedFormat)
+            if (!pRes)
                 continue;
 
-            // SAFE to use captured final scene-like RT
-            SetLastEngineRenderTarget(pRes);
-
-            if (s_logCounter < 500 && s_logCounter % 100 == 0) {
-                Logger::warn("FINAL RT CANDIDATE: " + std::to_string(d.Width) + "x" + std::to_string(d.Height) +
-                             " fmt=" + std::to_string(d.Format) + " PTR=" + std::to_string((uintptr_t)pRes));
+            // Track resource states (skip plane-1-only stencil transitions on depth buffers)
+            if (t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES || t.Subresource == 0) {
+                SetTrackedResourceState(pRes, t.StateAfter);
             }
-            s_logCounter++;
         }
     }
     g_OriginalResourceBarrier(pList, NumBarriers, pBarriers);
@@ -297,7 +354,7 @@ HRESULT STDMETHODCALLTYPE HookedCreateCommandQueue(
 HRESULT STDMETHODCALLTYPE HookedCreateCommittedResource(ID3D12Device* pDevice, const D3D12_HEAP_PROPERTIES* pHeapProperties,
     D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC* pDesc, D3D12_RESOURCE_STATES InitialResourceState,
     const D3D12_CLEAR_VALUE* pOptimizedClearValue, REFIID riidResource, void** ppvResource) {
-    if (g_InHook)
+    if (g_InHook || !pDesc)
         return g_OriginalCreateCommittedResource(
             pDevice, pHeapProperties, HeapFlags, pDesc, InitialResourceState, pOptimizedClearValue, riidResource, ppvResource);
     ScopedRecursionGuard guard;
@@ -336,7 +393,7 @@ HRESULT STDMETHODCALLTYPE HookedCreateCommittedResource(ID3D12Device* pDevice, c
 HRESULT STDMETHODCALLTYPE HookedCreatePlacedResource(ID3D12Device* pDevice, ID3D12Heap* pHeap, UINT64 HeapOffset,
     const D3D12_RESOURCE_DESC* pDesc, D3D12_RESOURCE_STATES InitialResourceState, const D3D12_CLEAR_VALUE* pOptimizedClearValue,
     REFIID riidResource, void** ppvResource) {
-    if (g_InHook)
+    if (g_InHook || !pDesc)
         return g_OriginalCreatePlacedResource(
             pDevice, pHeap, HeapOffset, pDesc, InitialResourceState, pOptimizedClearValue, riidResource, ppvResource);
     ScopedRecursionGuard guard;

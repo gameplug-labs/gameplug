@@ -1,4 +1,5 @@
 #include "hooks_common.h"
+#include "upscaler_manager.h"
 
 namespace GamePlug {
 
@@ -62,9 +63,10 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* pSwapChain, UINT SyncInt
     ScopedRecursionGuard guard;
 
     g_frameCount++;
-    // Logger::info("HookedPresent Entry [SC=" + std::to_string((uintptr_t)pSwapChain) +
-    //              " VT=" + std::to_string((uintptr_t)(*(void***)pSwapChain)) + "]");
     OnDXPresent(pSwapChain);
+    if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, Flags)) {
+        return S_OK;
+    }
     return g_OriginalPresent(pSwapChain, SyncInterval, Flags);
 }
 
@@ -80,6 +82,9 @@ HRESULT STDMETHODCALLTYPE HookedPresent1(
     }
     g_frameCount++;
     OnDXPresent(pSwapChain);
+    if (DX12UpscalerManager::Get().PresentFrameDX12(pSwapChain, SyncInterval, PresentFlags)) {
+        return S_OK;
+    }
     return g_OriginalPresent1(pSwapChain, SyncInterval, PresentFlags, pPresentParameters);
 }
 
@@ -216,16 +221,22 @@ void RegisterNativeResources(IDXGISwapChain* pSwapChain) {
     if (FAILED(pSwapChain->GetDesc(&desc)))
         return;
 
-    std::lock_guard<std::mutex> lock(g_TrackingMtx);
-    for (UINT i = 0; i < desc.BufferCount; i++) {
-        ID3D12Resource* pRes = nullptr;
-        if (SUCCEEDED(pSwapChain->GetBuffer(i, IID_PPV_ARGS(&pRes)))) {
-            if (pRes) {
-                g_NativeResources.insert(pRes);
-                pRes->Release(); // GetBuffer adds a ref
+    {
+        std::lock_guard<std::mutex> lock(g_TrackingMtx);
+        g_NativeResources.clear();
+        for (UINT i = 0; i < desc.BufferCount; i++) {
+            ID3D12Resource* pRes = nullptr;
+            if (SUCCEEDED(g_OriginalGetBuffer
+                              ? g_OriginalGetBuffer(pSwapChain, i, IID_PPV_ARGS(&pRes))
+                              : pSwapChain->GetBuffer(i, IID_PPV_ARGS(&pRes)))) {
+                if (pRes) {
+                    g_NativeResources.insert(pRes);
+                    pRes->Release(); // GetBuffer adds a ref
+                }
             }
         }
     }
+    DX12UpscalerManager::Get().ResetCommandListState();
 }
 
 void ApplySwapChainHooks(void* pSwapChain) {
@@ -306,6 +317,9 @@ void ApplySwapChainHooks(void* pSwapChain) {
 
 void ApplySwapChainHooksWithQueue(void* pSwapChain, ID3D12CommandQueue* pQueue) {
     s_lastSeenQueue = pQueue;
+    if (pQueue) {
+        SetDX12CommandQueue(pQueue);
+    }
     ApplySwapChainHooks(pSwapChain);
 }
 
@@ -426,9 +440,14 @@ HRESULT WINAPI HookedCreateDXGIFactory2(UINT Flags, REFIID riid, void** ppFactor
 }
 
 void HookDXGIFactories() {
-    // BROAD NET: Hook factory creation functions in DXGI.dll
-    HMODULE dxgi = GetModuleHandle("dxgi.dll");
+    // Hook the real System32\dxgi.dll so we catch native D3D12 factories created by dxex (bypassing its local dxgi.dll proxy).
+    HMODULE dxgi = GetSystemDXGIModule();
+    if (!dxgi) {
+        dxgi = GetModuleHandle("dxgi.dll");
+    }
     if (dxgi) {
+        char pathBuf[MAX_PATH] = {};
+        GetModuleFileNameA(dxgi, pathBuf, MAX_PATH);
         void* pCreateFactory = GetProcAddress(dxgi, "CreateDXGIFactory");
         void* pCreateFactory1 = GetProcAddress(dxgi, "CreateDXGIFactory1");
         void* pCreateFactory2 = GetProcAddress(dxgi, "CreateDXGIFactory2");
@@ -441,7 +460,7 @@ void HookDXGIFactories() {
             MH_CreateHook(pCreateFactory2, (LPVOID)HookedCreateDXGIFactory2, (LPVOID*)&g_OriginalCreateDXGIFactory2);
 
         MH_EnableHook(MH_ALL_HOOKS);
-        Logger::info("DX Hooks: Global DXGI Factory entry points hooked");
+        Logger::info("DX Hooks: Global DXGI Factory entry points hooked in " + std::string(pathBuf));
     }
 }
 

@@ -4,6 +4,7 @@
 #include "imgui_impl_win32.h"
 #include "imgui_overlay_shared.h"
 #include "plugin_manager.h"
+#include "upscaler_manager.h"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <mutex>
@@ -13,6 +14,22 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 namespace GamePlug {
 std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> g_ResourceStates;
+std::mutex g_StateMtx;
+
+D3D12_RESOURCE_STATES GetTrackedResourceState(ID3D12Resource* res, D3D12_RESOURCE_STATES fallbackState) {
+    if (!res)
+        return fallbackState;
+    std::lock_guard<std::mutex> lock(g_StateMtx);
+    auto it = g_ResourceStates.find(res);
+    return (it != g_ResourceStates.end()) ? it->second : fallbackState;
+}
+
+void SetTrackedResourceState(ID3D12Resource* res, D3D12_RESOURCE_STATES state) {
+    if (!res)
+        return;
+    std::lock_guard<std::mutex> lock(g_StateMtx);
+    g_ResourceStates[res] = state;
+}
 
 enum class DXVersion { Unknown, DX12 };
 
@@ -47,6 +64,7 @@ static ID3D12DescriptorHeap* g_pd3dRtvDescHeap = nullptr;
 static ID3D12DescriptorHeap* g_pd3dSrvDescHeap = nullptr;
 std::mutex g_QueueMtx;
 ID3D12CommandQueue* g_pd3dCommandQueue = nullptr;
+static ID3D12CommandQueue* g_lastPresentQueue = nullptr;
 static ID3D12GraphicsCommandList* g_pd3dCommandList = nullptr;
 static ID3D12Resource* g_backBuffers[8] = {};
 static FrameContext* g_frameContext = nullptr;
@@ -58,6 +76,9 @@ static UINT64 g_FenceValue = 0;
 static UINT64 g_FenceValueSync = 0;
 ID3D12Resource* g_lastEngineRenderTarget = nullptr;
 uint64_t g_lastRTFrame = 0;
+ID3D12Resource* g_lastEngineDepthBuffer = nullptr;
+uint64_t g_lastDepthFrame = 0;
+UINT g_lastDepthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 static uint64_t g_frameCounter = 0;
 static float g_realFPS = 0.0f;
 static bool g_needsNewImGuiFrame = true;
@@ -68,6 +89,20 @@ static uint64_t g_bestArea = 0;
 static std::recursive_mutex g_TargetMtx;
 
 static bool g_CleaningUp = false;
+
+static void TransitionResource(
+    ID3D12GraphicsCommandList* cmdList, ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after,
+    UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
+    if (!cmdList || !res || before == after)
+        return;
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = res;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    barrier.Transition.Subresource = subresource;
+    cmdList->ResourceBarrier(1, &barrier);
+}
 
 static void LogDeviceRemovedReason(ID3D12Device* device, HRESULT hr) {
     if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET)
@@ -108,6 +143,7 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
             g_lastEngineRenderTarget->Release();
         g_lastEngineRenderTarget = nullptr;
         g_bestArea = 0;
+        DX12UpscalerManager::Get().SetHasValidRT(false);
         return;
     }
 
@@ -115,17 +151,20 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
     if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
         return;
 
-    uint32_t rw = 0;
-    uint32_t rh = 0;
+    uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
+    uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+    if (rw == 0 || rh == 0)
+        return;
 
-    bool matchesRenderSize = abs((int)desc.Width - (int)rw) < 16 && abs((int)desc.Height - (int)rh) < 16;
+    bool matchesRenderSize = (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                              desc.SampleDesc.Count == 1 &&
+                              desc.Width == rw && desc.Height == rh);
 
     if (!matchesRenderSize)
         return;
 
     if (g_lastEngineRenderTarget != pRes) {
-        // [FIX] First-Winner-Logic: If we already found a valid RT this frame, don't overwrite it
-        // This prevents picking up bloom or other post-process buffers that happen later.
+        // First-Winner-Logic: If we already found a valid RT this frame, don't overwrite it.
         if (g_lastEngineRenderTarget != nullptr && g_lastRTFrame == g_frameCounter) {
             return;
         }
@@ -140,6 +179,53 @@ void SetLastEngineRenderTarget(ID3D12Resource* pRes) {
     }
 
     g_lastRTFrame = g_frameCounter;
+    DX12UpscalerManager::Get().SetHasValidRT(true);
+}
+
+void SetLastEngineDepthBuffer(ID3D12Resource* pRes, UINT subresource) {
+    std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
+
+    if (!pRes) {
+        if (g_lastEngineDepthBuffer)
+            g_lastEngineDepthBuffer->Release();
+        g_lastEngineDepthBuffer = nullptr;
+        g_lastDepthFrame = 0;
+        g_lastDepthSubresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        return;
+    }
+
+    D3D12_RESOURCE_DESC desc = pRes->GetDesc();
+    if (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ||
+        (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
+        return;
+
+    uint32_t rw = DX12UpscalerManager::Get().GetRenderWidth();
+    uint32_t rh = DX12UpscalerManager::Get().GetRenderHeight();
+    if (rw == 0 || rh == 0)
+        return;
+
+    bool matchesRender = (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                          desc.SampleDesc.Count == 1 &&
+                          desc.Width == rw && desc.Height == rh);
+    if (!matchesRender)
+        return;
+
+    if (g_lastEngineDepthBuffer != pRes) {
+        if (g_lastEngineDepthBuffer != nullptr && g_lastDepthFrame == g_frameCounter) {
+            return;
+        }
+
+        if (g_lastEngineDepthBuffer)
+            g_lastEngineDepthBuffer->Release();
+        g_lastEngineDepthBuffer = pRes;
+        g_lastEngineDepthBuffer->AddRef();
+
+        Logger::info("DX12: DEPTH SELECTED [FIRST-MATCH] " + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
+                     " Fmt=" + std::to_string(desc.Format) + " Sub=" + std::to_string(subresource));
+    }
+
+    g_lastDepthSubresource = subresource;
+    g_lastDepthFrame = g_frameCounter;
 }
 
 extern void HookCommandQueue(ID3D12CommandQueue* pQueue);
@@ -186,12 +272,21 @@ void CleanupDX12(bool isResize) {
             SyncAllDX12Queues();
         }
 
+        DX12UpscalerManager::Get().CleanupPlugin();
+
         if (g_lastEngineRenderTarget) {
             std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
             g_lastEngineRenderTarget->Release();
             g_lastEngineRenderTarget = nullptr;
             g_lastRTFrame = 0;
             Logger::info(" - Released Captured RT");
+        }
+        if (g_lastEngineDepthBuffer) {
+            std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
+            g_lastEngineDepthBuffer->Release();
+            g_lastEngineDepthBuffer = nullptr;
+            g_lastDepthFrame = 0;
+            Logger::info(" - Released Captured Depth");
         }
 
         if (g_ImGuiInitialized) {
@@ -258,6 +353,7 @@ void CleanupDX12(bool isResize) {
         if (g_pd3dCommandQueue) {
             g_pd3dCommandQueue = nullptr;
         }
+        g_lastPresentQueue = nullptr;
 
         if (g_pd3d12Device) {
             if (!isResize) {
@@ -327,7 +423,7 @@ bool InitImGuiDX12(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* pQueue) {
     {
         D3D12_DESCRIPTOR_HEAP_DESC desc = {};
         desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        desc.NumDescriptors = 1;
+        desc.NumDescriptors = 4; // [0]=ImGui font, [1..3]=debug previews (reserved for post-FSR1)
         desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         desc.NodeMask = 0;
 
@@ -426,6 +522,11 @@ bool InitImGuiDX12(IDXGISwapChain* pSwapChain, ID3D12CommandQueue* pQueue) {
 
     // Load Plugins
     PluginManager::Get().LoadPlugins();
+    DX12UpscalerManager::Get().InitDX12(g_pd3d12Device, pQueue);
+    DX12UpscalerManager::Get().SetDebugDescriptorHeap(g_pd3dSrvDescHeap, 1);
+    DX12UpscalerManager::Get().SetCurrentSwapChain(pSwapChain);
+    DX12UpscalerManager::Get().UpdateDimensions(sd.BufferDesc.Width, sd.BufferDesc.Height);
+    DX12UpscalerManager::Get().CreateFakeBackBuffer(pSwapChain);
 
     Logger::info("DX12 Init: Success");
     return true;
@@ -452,6 +553,34 @@ IDXGISwapChain* GetCurrentDXSwapChain() {
     return g_currentSwapChain;
 }
 
+bool IsOverlayVisible() {
+    return g_Visible;
+}
+
+static ID3D12CommandAllocator* g_activeCmdAllocator = nullptr;
+static ID3D12CommandQueue* g_activeCmdQueue = nullptr;
+
+extern "C" __declspec(dllexport) ID3D12CommandQueue* GamePlug_GetActiveDX12CommandQueue() {
+    if (g_activeCmdQueue) return g_activeCmdQueue;
+    if (g_pd3dCommandQueue) return g_pd3dCommandQueue;
+    return g_lastPresentQueue;
+}
+
+extern "C" __declspec(dllexport) bool GamePlug_FlushActiveDX12CommandList() {
+    if (!g_pd3dCommandList || !g_activeCmdAllocator || !g_activeCmdQueue)
+        return false;
+    if (FAILED(g_pd3dCommandList->Close()))
+        return false;
+    ID3D12CommandList* lists[] = { g_pd3dCommandList };
+    g_activeCmdQueue->ExecuteCommandLists(1, lists);
+    SyncDX12Capture(g_activeCmdQueue);
+    if (FAILED(g_activeCmdAllocator->Reset()))
+        return false;
+    if (FAILED(g_pd3dCommandList->Reset(g_activeCmdAllocator, nullptr)))
+        return false;
+    return true;
+}
+
 void OnDXPresent(IDXGISwapChain* pSwapChain) {
     {
         std::lock_guard<std::recursive_mutex> lock(g_TargetMtx);
@@ -459,6 +588,23 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
     }
 
     std::lock_guard<std::recursive_mutex> lock(g_DXMtx);
+    DX12UpscalerManager::Get().NewFrame();
+    {
+        using PFN_ConsumeSnap = bool(__cdecl*)();
+        static PFN_ConsumeSnap s_consumeSnap = nullptr;
+        static bool s_consumeResolved = false;
+        if (!s_consumeResolved) {
+            s_consumeResolved = true;
+            HMODULE hSelf = nullptr;
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    (LPCSTR)&OnDXPresent, &hSelf) && hSelf) {
+                s_consumeSnap = reinterpret_cast<PFN_ConsumeSnap>(GetProcAddress(hSelf, "GamePlug_ConsumeSharedFrameSnapshot"));
+            }
+        }
+        if (s_consumeSnap) {
+            s_consumeSnap();
+        }
+    }
     if (g_pendingResize) {
         Logger::info("DX12: Handling deferred resize safely");
         g_ImGuiInitialized = false;
@@ -498,6 +644,12 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
             g_lastEngineRenderTarget = nullptr;
         }
     }
+    if (g_lastDepthFrame + 1 < g_frameCounter) {
+        if (g_lastEngineDepthBuffer) {
+            g_lastEngineDepthBuffer->Release();
+            g_lastEngineDepthBuffer = nullptr;
+        }
+    }
 
     void** vtable = *(void***)pSwapChain;
     if (g_totalPresentCalls < 200) {
@@ -506,14 +658,6 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
     } else if (g_totalPresentCalls % 60 == 0) {
         Logger::info("OnDXPresent Heartbeat: " + std::to_string(g_totalPresentCalls) +
                      " calls (Confidence=" + std::to_string(g_confidenceCounter) + ")");
-
-        // Final RT Verification Logging
-        ID3D12Resource* finalRT = g_lastEngineRenderTarget;
-        if (!finalRT) {
-            Logger::warn("No valid final RT this frame");
-        } else {
-            Logger::warn("Using FINAL RT for FSR");
-        }
     }
 
     // Safety: Quick check for SwapChain change
@@ -669,6 +813,9 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                 ctx.CommandAllocator->Reset();
                 g_pd3dCommandList->Reset(ctx.CommandAllocator, NULL);
+                g_activeCmdAllocator = ctx.CommandAllocator;
+                g_activeCmdQueue = pQueue;
+                g_lastPresentQueue = pQueue;
 
                 // In DX12, the SwapChain back buffer MUST be in D3D12_RESOURCE_STATE_PRESENT
                 // state when Present() is called. We can safely assume StateBefore is PRESENT.
@@ -720,30 +867,25 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                     ImGui::NewFrame();
 
                     if (g_Visible) {
-                        ImGuiOverlayShared::DrawUI(width, height);
+                        ImGuiOverlayShared::DrawUI(width, height, [width, height]() {
+                            DX12UpscalerManager::Get().RenderUI(g_realFPS, width, height);
+                        });
                     }
                     ImGui::Render();
                     g_needsNewImGuiFrame = false;
                 }
 
-                // FSR pass now occurs in ExecuteCommandLists hook
+                DX12UpscalerManager::Get().ExecuteFramePass(
+                    g_pd3dCommandList, g_pd3d12Device, pSwapChain, pBackBuffer, desc, currentBBState);
 
                 // Overlay Draw - Ensure heaps and targets are set immediately before draw
                 g_pd3dCommandList->SetDescriptorHeaps(1, &g_pd3dSrvDescHeap);
 
                 // FORCE TRANSITION: Ensure backbuffer is RENDER_TARGET before ImGui
                 if (currentBBState != D3D12_RESOURCE_STATE_RENDER_TARGET) {
-                    D3D12_RESOURCE_BARRIER barrier = {};
-                    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    barrier.Transition.pResource = pBackBuffer;
-                    barrier.Transition.StateBefore = currentBBState;
-                    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-                    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-
-                    g_pd3dCommandList->ResourceBarrier(1, &barrier);
-
+                    TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     currentBBState = D3D12_RESOURCE_STATE_RENDER_TARGET;
-                    g_ResourceStates[pBackBuffer] = currentBBState;
+                    SetTrackedResourceState(pBackBuffer, currentBBState);
                 }
 
                 g_pd3dCommandList->OMSetRenderTargets(1, &ctx.RtvHandle, FALSE, NULL);
@@ -760,17 +902,9 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 }
 
                 if (currentBBState != D3D12_RESOURCE_STATE_PRESENT) {
-                    D3D12_RESOURCE_BARRIER barrier = {};
-                    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    barrier.Transition.pResource = pBackBuffer;
-                    barrier.Transition.StateBefore = currentBBState;
-                    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
-                    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-
-                    g_pd3dCommandList->ResourceBarrier(1, &barrier);
-
+                    TransitionResource(g_pd3dCommandList, pBackBuffer, currentBBState, D3D12_RESOURCE_STATE_PRESENT);
                     currentBBState = D3D12_RESOURCE_STATE_PRESENT;
-                    g_ResourceStates[pBackBuffer] = currentBBState;
+                    SetTrackedResourceState(pBackBuffer, currentBBState);
                 }
 
                 // DX12 FSR1 Fix: Force full-screen viewport reset before present
@@ -790,6 +924,8 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
                 fullScissor.bottom = (LONG)height;
                 g_pd3dCommandList->RSSetScissorRects(1, &fullScissor);
 
+                g_activeCmdAllocator = nullptr;
+                g_activeCmdQueue = nullptr;
                 g_pd3dCommandList->Close();
 
                 ID3D12CommandList* lists[] = {g_pd3dCommandList};
@@ -797,6 +933,8 @@ void OnDXPresent(IDXGISwapChain* pSwapChain) {
 
                 // Sync to avoid race conditions with next frame
                 SyncDX12Capture(pQueue);
+
+                DX12UpscalerManager::Get().FinishFramePass(pSwapChain);
 
                 // Finalize Frame Capture: No Release needed for cached backbuffer
                 if (g_lastEngineRenderTarget == pBackBuffer) {

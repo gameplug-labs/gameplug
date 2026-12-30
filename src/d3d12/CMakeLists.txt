@@ -134,3 +134,55 @@ add_custom_command(TARGET winmm_d3d12 POST_BUILD
     COMMENT "Copying winmm.dll proxy to bin/d3d12 folder"
 )
 
+# --- Fallout 4 variant: same version.dll proxy built from framework_d3d12_fallout4 (FALLOUT4 defined, x64 only) ---
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_library(version_d3d12_fallout4 SHARED
+        version.cpp
+        version_fallout4.def
+    )
+
+    target_compile_definitions(version_d3d12_fallout4 PRIVATE FALLOUT4)
+
+    target_include_directories(version_d3d12_fallout4 PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/d3d12
+        ${PROJECT_SOURCE_DIR}/src/shared
+        ${PROJECT_SOURCE_DIR}/external/imgui
+        ${PROJECT_SOURCE_DIR}/external/imgui/backends
+    )
+
+    target_link_libraries(version_d3d12_fallout4 PRIVATE
+        shlwapi
+        framework_d3d12_fallout4
+        minhook
+        d3d12
+        dxgi
+        d3dcompiler
+        delayimp.lib
+    )
+
+    if(MSVC)
+        target_compile_options(version_d3d12_fallout4 PRIVATE /utf-8 /FS)
+        set_target_properties(version_d3d12_fallout4 PROPERTIES
+            PREFIX ""
+            SUFFIX ".dll"
+            OUTPUT_NAME "version"
+            LINK_FLAGS "/DEF:\"${CMAKE_CURRENT_SOURCE_DIR}/version_fallout4.def\" /DELAYLOAD:d3d12.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:d3dcompiler_47.dll"
+        )
+    else()
+        set_target_properties(version_d3d12_fallout4 PROPERTIES
+            PREFIX ""
+            SUFFIX ".dll"
+            OUTPUT_NAME "version"
+        )
+    endif()
+
+    add_custom_command(TARGET version_d3d12_fallout4 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_SOURCE_DIR}/bin/${BIN_ARCH}/d3d12_fallout4"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:version_d3d12_fallout4>"
+                "${PROJECT_SOURCE_DIR}/bin/${BIN_ARCH}/d3d12_fallout4/$<TARGET_FILE_NAME:version_d3d12_fallout4>"
+        COMMENT "Copying version.dll (Fallout 4 D3D12) proxy to bin/d3d12_fallout4 folder"
+    )
+endif()
+

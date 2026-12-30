@@ -118,8 +118,10 @@ extern "C" BOOL WINAPI VerQueryValueW(LPCVOID pBlock, LPCWSTR lpSubBlock, LPVOID
 }
 
 DWORD WINAPI InitThread(LPVOID lpParam) {
+#ifndef FALLOUT4
     // Wait for the game to stabilize (increased to 3s for better compatibility as in dinput.cpp for D3D12)
     Sleep(3000);
+#endif
 
     OutputDebugStringA("[GamePlug] version: Calling StartFramework...");
     StartFramework();
@@ -134,3 +136,13 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     }
     return TRUE;
 }
+
+#ifdef FALLOUT4
+#include "fallout4_bridge_api.h"
+// Force linker to preserve unreferenced exports from framework_d3d12_fallout4.lib
+extern "C" __declspec(dllexport) void* g_forceKeepFallout4Exports[] = {
+    (void*)&GamePlug_SetFallout4Data,
+    (void*)&GamePlug_GetFallout4ResolutionOverride,
+    (void*)&GamePlug_IsFallout4OverlayVisible
+};
+#endif

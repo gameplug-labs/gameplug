@@ -369,6 +369,7 @@ void Config::RenderUI(bool showResolutionEnumeration) {
         }
     }
 
+    /*
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -401,6 +402,7 @@ void Config::RenderUI(bool showResolutionEnumeration) {
         }
         ImGui::Unindent();
     }
+    */
 }
 
 } // namespace GamePlug

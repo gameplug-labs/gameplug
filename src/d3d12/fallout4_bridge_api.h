@@ -31,6 +31,15 @@ struct GamePlugFallout4Data {
     float cameraFar;
     float cameraFov;
     float viewSpaceToMetersFactor;
+
+    // Appended world-space camera origin and basis vectors (ViewData +0x20/+0x30/+0x40/+0x210).
+    // All field offsets above remain unchanged for binary compatibility.
+    float cameraPos[3];
+    float prevCameraPos[3];
+    float cameraUp[3];
+    float cameraRight[3];
+    float cameraFwd[3];
+    uint32_t hasWorldCameraData;
 };
 
 FRAMEWORK_API void GamePlug_SetFallout4Data(const GamePlugFallout4Data* data);

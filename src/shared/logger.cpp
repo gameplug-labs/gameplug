@@ -1,11 +1,11 @@
 #include "logger.h"
+#include <windows.h>
 #include <DbgHelp.h>
 #include <algorithm>
 #include <fstream>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <vector>
-#include <windows.h>
 
 #pragma comment(lib, "Dbghelp.lib")
 

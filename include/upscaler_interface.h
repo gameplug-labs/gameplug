@@ -43,6 +43,7 @@ enum GamePlugDirectCameraFlags : uint32_t {
     GAMEPLUG_DIRECT_CAM_PROJ_VALID    = 1u << 0, // cameraViewToClip + clipToCameraView valid
     GAMEPLUG_DIRECT_CAM_MOTION_VALID  = 1u << 1, // clipToPrevClip + prevClipToClip valid
     GAMEPLUG_DIRECT_CAM_SCALARS_VALID = 1u << 2, // SDK-ready scalar fields valid
+    GAMEPLUG_DIRECT_CAM_BASIS_VALID   = 1u << 3, // cameraPos, cameraUp, cameraRight, cameraFwd valid
 };
 
 // Precomputed, SDK-ready camera data passed straight into DLSS / DLSS-FG / FSR3 / FSR3-FG
@@ -53,6 +54,10 @@ struct GamePlugDirectCameraData {
     float clipToCameraView[16];  // inverse(cameraViewToClip)
     float clipToPrevClip[16];    // invCurrVP * prevVP
     float prevClipToClip[16];    // inverse(clipToPrevClip)
+    float cameraPos[3];          // world-space camera origin (invView row 3)
+    float cameraUp[3];           // world-space camera up (invView row 1)
+    float cameraRight[3];        // world-space camera right (invView row 0)
+    float cameraFwd[3];          // world-space camera forward (invView row 2)
     float jitterOffsetX;         // SDK screen-space pixel jitter X (pxX)
     float jitterOffsetY;         // SDK screen-space pixel jitter Y (-pxY)
     float dlssMvecScaleX;        // -1.0f

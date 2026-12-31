@@ -38,6 +38,35 @@ struct GamePlugSharedFrameData {
     uint32_t fgVulkanPresentDone;
 };
 
+enum GamePlugDirectCameraFlags : uint32_t {
+    GAMEPLUG_DIRECT_CAM_NONE          = 0,
+    GAMEPLUG_DIRECT_CAM_PROJ_VALID    = 1u << 0, // cameraViewToClip + clipToCameraView valid
+    GAMEPLUG_DIRECT_CAM_MOTION_VALID  = 1u << 1, // clipToPrevClip + prevClipToClip valid
+    GAMEPLUG_DIRECT_CAM_SCALARS_VALID = 1u << 2, // SDK-ready scalar fields valid
+};
+
+// Precomputed, SDK-ready camera data passed straight into DLSS / DLSS-FG / FSR3 / FSR3-FG
+// with no matrix math, unit conversions, or sign flips inside dxupscaler.
+struct GamePlugDirectCameraData {
+    uint32_t flags;
+    float cameraViewToClip[16];  // row-major, row-vector, unjittered (engine projMatUnjittered)
+    float clipToCameraView[16];  // inverse(cameraViewToClip)
+    float clipToPrevClip[16];    // invCurrVP * prevVP
+    float prevClipToClip[16];    // inverse(clipToPrevClip)
+    float jitterOffsetX;         // SDK screen-space pixel jitter X (pxX)
+    float jitterOffsetY;         // SDK screen-space pixel jitter Y (-pxY)
+    float dlssMvecScaleX;        // -1.0f
+    float dlssMvecScaleY;        // +1.0f
+    float fsrMvecScaleX;         // -(float)renderW
+    float fsrMvecScaleY;         // +(float)renderH
+    float cameraNear;
+    float cameraFar;
+    float cameraFovRad;          // vertical FOV in radians
+    float cameraAspectRatio;     // output width / height
+    float viewSpaceToMetersFactor;
+    uint32_t invertedDepth;      // 0 or 1
+};
+
 struct GamePlugUpscalerInterface {
     // Current interface version.
     int InterfaceVersion; // v1: Specialized Upscaler Interface
@@ -67,7 +96,8 @@ struct GamePlugUpscalerInterface {
         uint32_t height, uint32_t renderWidth, uint32_t renderHeight, uint64_t depth, uint32_t depthFormat, uint64_t motionVectors,
         uint32_t motionVectorFormat, float jitterX, float jitterY, float cameraNear, float cameraFar, float cameraFov,
         float viewSpaceToMetersFactor, bool invertedDepth, bool hdr,
-        uint32_t matrixFlags, const float* currViewProj, const float* prevViewProj, const float* invCurrViewProj);
+        uint32_t matrixFlags, const float* currViewProj, const float* prevViewProj, const float* invCurrViewProj,
+        const GamePlugDirectCameraData* directCameraData);
 
     // Metadata for configuration fields
     struct FieldDescriptor {
